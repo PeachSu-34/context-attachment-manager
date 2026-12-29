@@ -35,3 +35,13 @@ Use the commands above with Node 24+ and Codex CLI after closing clients. The lo
 Set CAM_GENERATED_BUDGET_MB in the engine environment (0 disables). Above 6 decimal MB of eligible base64, full replays aim for 4 MB while preserving pins and the latest two eligible results. This is a soft target. Ten synthetic images shrank from 8,625,647 to 3,455,005 request bytes on Windows loopback, with all originals recoverable. This is not a network savings guarantee.
 
 Optional Python 3.11+ scripts are manual. Run `python extras/imagebudget.py` inside a Codex session for a 12 MB advisory check. Windows users with Clash Verge Rev can run `pythonw extras/upload_meter.pyw` for Chinese alerts at 20 MB per connection or over 1 MB/s sustained for six seconds. Local aggregate logs cannot attribute traffic to chats. Create extras/stop.flag to stop and remove it before restarting. Neither script blocks traffic.
+
+## 建模截图与参考图 · Preview budget
+
+连续走查建筑时，保留当前用户上传的参考角度。对符合条件的单图工具输出（view_image、浏览器截图），完整回放时优先保留固定项、当前点名的文件名或 IMG 编号、最近两张。较早的字节相同副本可由编号替代。总量超过 6 MB 后，优先精简最早且能验证取回的预览，目标 4 MB。需要同时看多角度时请在提问中写“对比全部”或 CAM_KEEP_ALL，跳过本次新增的预览精简。这个选项不改变上游已有的跨轮自动选择。
+
+在 Codex 会话内运行 `node extras/scene-index.mjs "building name"`（相对仓库根目录）按文件名、CAM 已有笔记或编号查找当前会话的原图。结果只给出至多 20 个可读的不同图片编号及尺寸。用 CAM 的 cam_view_image 取回所需编号。没有标签时不会猜测建筑；可用编号或提前固定。它不扫描其他会话，不向外发送图片。模型取回图片用于推理仍会产生上传。
+
+Set CAM_PREVIEW_BUDGET_MB in the engine environment (default 6, zero disables the new rules). On full replays in automatic mode, the new rules target individual verified tool previews and exact duplicates. They leave user uploads alone. Pin important references, name a file or IMG ID, or write CAM_KEEP_ALL for a multi-angle comparison. Current uploads, pins and large recent views can exceed the soft budget. The local search command above matches filenames, existing CAM notes and IDs within the current session. It prints IDs and dimensions, never image bytes. Request originals through cam_view_image when needed.
+
+The public regression uses only generated PNGs. Run `node --test spike/src/preview-budget.test.ts`. Lossless retrieval preserves source pixels. Fewer simultaneous views may still affect model interpretation; compare all required angles explicitly.

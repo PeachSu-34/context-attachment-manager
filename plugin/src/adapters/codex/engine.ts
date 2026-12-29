@@ -425,6 +425,62 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
   if (generated) for (const key of generated.cutoffs.keys()) leaveOut.add(key);
   const primary = selection.auto && features && !!turnId && !!index.requestTurn && !index.requestAmbiguous &&
     !index.requestTurn.disabled?.some(id => id.split("@")[0] === "codex-attachment-manager");
+  // Keep the user’s current references. Only retire verified tool previews on a full replay.
+  const previewMB = Number(process.env.CAM_PREVIEW_BUDGET_MB ?? "6");
+  if (primary && !access && !origin && !json.previous_response_id && !index.compaction &&
+      index.items && index.requestTurn?.disabled && Number.isFinite(previewMB) && previewMB > 0 &&
+      isUserThread(sessionMetaOf(sessionsDir, threadId))) {
+    const text = json.input.filter((v: Json) => v.role === "user").at(-1)?.content;
+    const question = Array.isArray(text) ? text.map(v => v.text ?? "").join(" ") : "";
+    const compare = /CAM_KEEP_ALL|对比|比较|比对|全部|逐张|compare|side.by.side|all (?:views|images|angles)/i.test(question);
+    const previews = requestImages.filter(r => {
+      const im = index.byKey.get(r.key);
+      if (!im || im.turn !== current || !im.replaceable || im.compacted || im.contentId !== r.contentId ||
+          im.mime !== r.mime || im.kind !== r.kind || im.base64Chars !== r.base64Chars || !r.base64Chars ||
+          !fitsImageLine(im) || index.copies.has(r.key) || index.nativeVideoKeys?.has(r.key)) return false;
+      const out = json.input[r.item], saved = index.items![im.item];
+      const call = json.input[r.item - 1], original = index.items![im.item-1];
+      if (!call || !original || !saved || !out.call_id || saved.call_id !== out.call_id ||
+          call.call_id !== out.call_id || original.call_id !== out.call_id || call.name !== original.name ||
+          call.input !== original.input || call.arguments !== original.arguments || out.isError ||
+          (out.status && out.status !== "completed") || !Array.isArray(out.output) ||
+          out.output.filter((v: Json) => v.type === "input_image").length !== 1) return false;
+      if (r.kind === "view") return call.name === "view_image" ||
+        (call.name === "exec" && /\btools\.view_image\s*\(/.test(call.input));
+      return r.kind === "tool" && (["browser_take_screenshot","browser_screenshot"].includes(call.name) ||
+        (call.name === "exec" && /\.screenshot\s*\(/.test(call.input) && !/image_gen|cam_view_image/.test(call.input)));
+    });
+    const originals = verifiedImages(index);
+    let bytes = previews.reduce((n,r) => n + r.base64Chars,0);
+    const keep = new Set<string>();
+    for (const r of previews.slice(-2)) keep.add(r.key);
+    for (const r of previews) {
+      const im = index.byKey.get(r.key)!;
+      if (Object.hasOwn(selection.pinned ?? {},r.key) || question.includes(im.id) ||
+          (im.name && question.toLowerCase().includes(im.name.toLowerCase()))) keep.add(r.key);
+    }
+    // A retained identical copy must actually be present. Never use visual similarity.
+    const seen = new Map<string,string>();
+    for (const r of [...previews].reverse()) {
+      if (leaveOut.has(r.key)) continue;
+      if (!compare && !keep.has(r.key) && seen.has(r.contentId) && originals.available(index.byKey.get(r.key)!)) {
+        leaveOut.add(r.key);
+        bytes -= r.base64Chars;
+      } else {
+        seen.set(r.contentId,r.key);
+      }
+    }
+    for (const r of previews) if (leaveOut.has(r.key) && seen.has(r.contentId)) keep.add(seen.get(r.contentId)!);
+    if (!compare && bytes > previewMB * 1e6) {
+      for (const r of previews) {
+        if (bytes <= previewMB * 1e6 * 2/3) break;
+        if (keep.has(r.key) || leaveOut.has(r.key) || !originals.available(index.byKey.get(r.key)!)) continue;
+        leaveOut.add(r.key);
+        bytes -= r.base64Chars;
+      }
+    }
+  }
+
   // Local policy: only reduce full replays of completed, recoverable ImageGen outputs.
   // Leave incremental requests and the latest two generation results intact.
   const ceiling = Number(process.env.CAM_GENERATED_BUDGET_MB ?? "6");
