@@ -252,6 +252,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === "install") {
+    if (handoffEnabled(dataDir())) setHandoff(dataDir(), false);
     if (!existsSync(join(repository, ".agents", "plugins", "marketplace.json"))) throw new Error(t("cli.runInRepo"));
     const cli = findCodexCli();
     if (!cli) throw new Error(t("cli.noCli"));

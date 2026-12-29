@@ -15,3 +15,8 @@ local/
 *.mov
 *.mkv
 *.webm
+
+/extras/traffic.log*
+/extras/pid.txt
+/extras/stop.flag
+/extras/__pycache__/

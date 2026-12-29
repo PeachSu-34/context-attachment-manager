@@ -1,0 +1,37 @@
+# CAM Peach · 连续生图增强版
+
+[English](#english) · [上游项目 / Upstream](https://github.com/chipfighter/context-attachment-manager)
+
+连续做十版图标时，通常只需要原稿和最近几版。Peach 让你固定原稿，保留最近两张符合条件的结果，在完整请求重发时用编号替代更早的可恢复图片。聊天记录和原图仍在本机。
+
+| 功能 | 上游 PR 提案 | Peach 增强版 |
+| --- | --- | --- |
+| 同轮精简 | 自愿开启 | 默认超过 6 MB 触发，目标约 4 MB |
+| 固定图、最近两张、历史取回 | 支持 | 支持 |
+| 跨客户端交接 | 保持上游设置 | 本地安装命令执行时全局关闭，已有交接索引会被清空 |
+| 上传提醒和图片预检 | 不包含 | 两个独立可选脚本 |
+
+**安装** 请使用本分支的本地源码，Node 24+ 和 Codex CLI。先退出使用该代理的客户端。请注意，安装会修改 Codex 配置；代理可接触授权头和请求内容。关闭交接不撤销已有项目授权。不要启用请求转储。
+
+```sh
+git clone --branch peach --single-branch https://github.com/PeachSu-34/context-attachment-manager.git cam-peach
+cd cam-peach
+node plugin/src/cam.ts install
+node plugin/src/cam.ts status
+```
+
+确认 handoffEnabled 为 false、sameAsInstalled 为 true 后重启 Codex。旧聊天需检查面板中的 Auto-select。卸载用 `node plugin/src/cam.ts uninstall`。每次使用此安装命令都会关闭交接。上游安装命令可能覆盖本分支。
+
+**测试** Windows 本机回环测试自动生成十张不同的 PNG，固定第一张。请求体从 8,625,647 降到 3,455,005 字节，十张原图均逐字节取回。这是合成样本的请求大小，实际流量取决于压缩、重连和图片。完整回放之外的增量请求、无法核验的结果或很大的固定图可能超出预算。
+
+**可选工具** Python 3.11+。在 Codex 会话中运行 `python extras/imagebudget.py`，输出 TEXT_ONLY 表示估计达到 12 MB，建议暂缓添加图片。它不阻断请求。Windows 上使用 Clash Verge Rev 时可手动运行 `pythonw extras/upload_meter.pyw`。单连接首次超过 20 MB 或总上行超过 1 MB/s 持续约 6 秒会提示。只记录本地汇总数值和错误类型，不绑定具体会话，可能漏计短连接或计入其他 Node 程序。创建 extras/stop.flag 即可停止，重新运行前移除此文件。
+
+## English
+
+Pin the original, compare recent variants and keep old drafts available without resending all of them. The proposed upstream patch is opt-in. Peach enables it by default, adds optional Windows traffic alerts and a Python preflight check, and turns off global handoff on each local install. This clears handoff indexes, not existing project grants. Original images and chat records stay intact.
+
+Use the commands above with Node 24+ and Codex CLI after closing clients. The local proxy sees request bodies and authorization headers. Installation changes Codex settings. Check handoffEnabled=false and sameAsInstalled=true, then restart Codex. Check Auto-select in older chats. Run `node plugin/src/cam.ts uninstall` to uninstall.
+
+Set CAM_GENERATED_BUDGET_MB in the engine environment (0 disables). Above 6 decimal MB of eligible base64, full replays aim for 4 MB while preserving pins and the latest two eligible results. This is a soft target. Ten synthetic images shrank from 8,625,647 to 3,455,005 request bytes on Windows loopback, with all originals recoverable. This is not a network savings guarantee.
+
+Optional Python 3.11+ scripts are manual. Run `python extras/imagebudget.py` inside a Codex session for a 12 MB advisory check. Windows users with Clash Verge Rev can run `pythonw extras/upload_meter.pyw` for Chinese alerts at 20 MB per connection or over 1 MB/s sustained for six seconds. Local aggregate logs cannot attribute traffic to chats. Create extras/stop.flag to stop and remove it before restarting. Neither script blocks traffic.

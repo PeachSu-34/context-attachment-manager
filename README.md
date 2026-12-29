@@ -1,3 +1,5 @@
+**[CAM Peach · 连续生图增强版 / Image replay budget, privacy and installation](PEACH.md)**
+
 <h1 align="center"><img src="plugin/assets/logo.png" width="34" height="34" align="absmiddle" alt=""> Context Attachment Manager (CAM)</h1>
 
 <p align="center">

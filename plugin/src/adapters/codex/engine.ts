@@ -427,7 +427,7 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
     !index.requestTurn.disabled?.some(id => id.split("@")[0] === "codex-attachment-manager");
   // Local policy: only reduce full replays of completed, recoverable ImageGen outputs.
   // Leave incremental requests and the latest two generation results intact.
-  const ceiling = Number(process.env.CAM_GENERATED_BUDGET_MB ?? "0");
+  const ceiling = Number(process.env.CAM_GENERATED_BUDGET_MB ?? "6");
   if (Number.isFinite(ceiling) && ceiling > 0 && primary && !origin && !access && !json.previous_response_id && !index.compaction &&
       index.items && index.requestTurn?.disabled && isUserThread(sessionMetaOf(sessionsDir, threadId))) {
     const candidates = requestImages.filter(ref => {
