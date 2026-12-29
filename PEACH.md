@@ -36,6 +36,25 @@ Set CAM_GENERATED_BUDGET_MB in the engine environment (0 disables). Above 6 deci
 
 Optional Python 3.11+ scripts are manual. Run `python extras/imagebudget.py` inside a Codex session for a 12 MB advisory check. Windows users with Clash Verge Rev can run `pythonw extras/upload_meter.pyw` for Chinese alerts at 20 MB per connection or over 1 MB/s sustained for six seconds. Local aggregate logs cannot attribute traffic to chats. Create extras/stop.flag to stop and remove it before restarting. Neither script blocks traffic.
 
+## 连续生图 · 包装函数支持 / Keep generating through helper calls
+
+画一组七张图时，常把提示词和生图操作封装成 draw()。旧版只检查每次调用的代码里是否直接写了生图函数，容易漏掉后续作品。Peach 现在核对保存提示、历史记录和图片内容，确认原图能取回后，才在完整重发时用编号替代较早的作品。无需改写已有的绘图函数。
+
+- 最近两张符合条件的结果与固定参考图保留，方便接着改图或对比。跳过多图混合输出、截图和异常结果。
+- 支持桌面端代建的独立会话，不扩大跨客户端交接权限。
+- 可选预检脚本在接近停机条件时最多等待一秒，读取本地代理刚写入的精简报告，不为检查而重发。没有可信证据仍保留 12 MB 保护。
+
+| 合成测试 / Synthetic replay | 第 4 张 / 4th | 第 5 张 / 5th | 第 6 张 / 6th | 第 7 张 / 7th |
+| --- | ---: | ---: | ---: | ---: |
+| 输入 / Input MB | 14.30 | 17.87 | 21.45 | 25.02 |
+| 处理后 / Output MB | 7.15 | 7.15 | 7.15 | 7.15 |
+
+With seven generated variants, you can keep using a helper such as draw() without spelling out the generator in every call. Peach checks saved output evidence and recoverability on full replays. It keeps pins and the two latest eligible results, including in standalone Desktop-created chats. The optional preflight waits up to one second for local rewrite evidence before enforcing its safety threshold.
+
+Windows loopback, seven synthetic PNGs, all seven retrieved byte for byte. The seventh replay was about 71% smaller. These are serialized request sizes, not measured internet usage. Very large recent images, pins or unverified outputs can still exceed the soft budget. No guarantee of uninterrupted generation.
+
+以上为 Windows 本机回环测试，七张合成图全部逐字节取回，第七次回放的请求体缩小约 71%。数据不代表实际网络节省量。近期图片过大、固定项较多或结果无法核验时仍可能触发保护。
+
 ## 建模截图与参考图 · Preview budget
 
 连续走查建筑时，保留当前用户上传的参考角度。对符合条件的单图工具输出（view_image、浏览器截图），完整回放时优先保留固定项、当前点名的文件名或 IMG 编号、最近两张。较早的字节相同副本可由编号替代。总量超过 6 MB 后，优先精简最早且能验证取回的预览，目标 4 MB。需要同时看多角度时请在提问中写“对比全部”或 CAM_KEEP_ALL，跳过本次新增的预览精简。这个选项不改变上游已有的跨轮自动选择。

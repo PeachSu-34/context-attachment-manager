@@ -1,4 +1,4 @@
-import datetime,json,os,pathlib,re
+import datetime,json,os,pathlib,re,time
 from datetime import timezone
 home=pathlib.Path.home()
 def stamp(t):
@@ -32,6 +32,12 @@ def main():
     try:ts=stamp(json.loads(line)['timestamp'])
     except (ValueError,KeyError,TypeError):ts=float('inf')
     entries.append((ts,len(line)))
- out=estimate(size,tid,turn,entries,home/'.codex-attachment-manager',datetime.datetime.now(timezone.utc).timestamp())
+ root=home/'.codex-attachment-manager'
+ # A request can finish just before CAM publishes its rewrite report.
+ # Give the report a bounded grace period without replaying the request.
+ for attempt in range(5):
+  out=estimate(size,tid,turn,entries,root,datetime.datetime.now(timezone.utc).timestamp())
+  if out<12000000 or attempt==4 or not (root/'state/handoff/off').is_file():break
+  time.sleep(.25)
  print('Local image records MB',round(size/1e6,2),'estimated replay MB',round(out/1e6,2),'TEXT_ONLY' if out>=12000000 else 'OK')
 if __name__=='__main__':main()

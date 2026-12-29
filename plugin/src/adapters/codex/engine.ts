@@ -425,11 +425,18 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
   if (generated) for (const key of generated.cutoffs.keys()) leaveOut.add(key);
   const primary = selection.auto && features && !!turnId && !!index.requestTurn && !index.requestAmbiguous &&
     !index.requestTurn.disabled?.some(id => id.split("@")[0] === "codex-attachment-manager");
+  // Desktop can open a standalone chat on behalf of a user. Do not
+  // broaden the upstream trust rules for handoff, side chats or agents.
+  const replayOwner = () => {
+    const meta = sessionMetaOf(sessionsDir, threadId);
+    return isUserThread(meta) || (meta?.source === "vscode" && meta.originator === "Codex Desktop" &&
+      meta.thread_source === "agent_created_thread" && !meta.forked_from_id && !meta.parent_thread_id);
+  };
   // Keep the user’s current references. Only retire verified tool previews on a full replay.
   const previewMB = Number(process.env.CAM_PREVIEW_BUDGET_MB ?? "6");
   if (primary && !access && !origin && !json.previous_response_id && !index.compaction &&
       index.items && index.requestTurn?.disabled && Number.isFinite(previewMB) && previewMB > 0 &&
-      isUserThread(sessionMetaOf(sessionsDir, threadId))) {
+      replayOwner()) {
     const text = json.input.filter((v: Json) => v.role === "user").at(-1)?.content;
     const question = Array.isArray(text) ? text.map(v => v.text ?? "").join(" ") : "";
     const compare = /CAM_KEEP_ALL|对比|比较|比对|全部|逐张|compare|side.by.side|all (?:views|images|angles)/i.test(question);
@@ -485,7 +492,7 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
   // Leave incremental requests and the latest two generation results intact.
   const ceiling = Number(process.env.CAM_GENERATED_BUDGET_MB ?? "6");
   if (Number.isFinite(ceiling) && ceiling > 0 && primary && !origin && !access && !json.previous_response_id && !index.compaction &&
-      index.items && index.requestTurn?.disabled && isUserThread(sessionMetaOf(sessionsDir, threadId))) {
+      index.items && index.requestTurn?.disabled && replayOwner()) {
     const candidates = requestImages.filter(ref => {
       const im = index.byKey.get(ref.key);
       const item = json.input[ref.item];
@@ -500,11 +507,13 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
       return saved?.call_id === item.call_id && call?.type === "custom_tool_call" &&
         call.call_id === item.call_id && call.name === "exec" &&
         wireCall?.call_id === call.call_id && wireCall.input === call.input &&
-        typeof call.input === "string" && call.input.includes("tools.image_gen__imagegen(") &&
-        call.input.includes("generatedImage(") && !call.input.includes("view_image") &&
+        // A helper may hide the generator call. Check the indexed output instead.
+        typeof call.input === "string" && !/view_image|\.screenshot\s*\(/.test(call.input) &&
+        Array.isArray(saved.output) && !saved.isError && !wireCall.isError &&
+        saved.output.filter((v: Json) => v.type === "input_image").length === 1 &&
         item.output.filter((v: Json) => v.type === "input_image").length === 1 &&
         item.output.some((v: Json) => v.type === "input_text" && typeof v.text === "string" &&
-          v.text.includes("Generated images are saved to ") && v.text.includes("generated_images") &&
+          /Generated images are saved to [^\r\n]*generated_images[^\r\n]* as [^\r\n]+\.png by default/.test(v.text) &&
           saved.output.some((part: Json) => part.type === "input_text" && part.text === v.text));
     });
     let total = candidates.reduce((sum,r) => sum + r.base64Chars,0);

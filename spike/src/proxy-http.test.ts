@@ -419,7 +419,7 @@ test("Codex's API-key requests reach api.openai.com/v1, over HTTP and WebSocket"
   assert.deepEqual(await bounded(upgraded, "upgrade did not reach the upstream"), { host: "api.openai.com", url: "/v1/responses" });
 });
 
-test("local consecutive images, pin, recall, history and later text", async t=>{
+for (const wrapped of [false,true]) test(wrapped ? "wrapped generation continues past four images" : "local consecutive images, pin, recall, history and later text", async t=>{
  let got:any;
  const oldBudget = process.env.CAM_GENERATED_BUDGET_MB;
  process.env.CAM_GENERATED_BUDGET_MB = "6";
@@ -428,31 +428,50 @@ test("local consecutive images, pin, recall, history and later text", async t=>{
  setHandoff(root,false);
  const sessions=join(root,'sessions'), at=new Date().toISOString();
  const src = [{type:"custom_tool_call",name:"exec",input:"generatedImage(await tools.image_gen__imagegen({}))"},
-  {type:"custom_tool_call_output",output:[{type:"input_text",text:"ok"},{type:"input_image"},{type:"input_text",text:"Generated images are saved to /generated_images as /generated_images/example.png"}]}];
+  {type:"custom_tool_call_output",output:[{type:"input_text",text:"ok"},{type:"input_image"},{type:"input_text",text:"Generated images are saved to /generated_images as /generated_images/example.png by default"}]}];
  let n=83; const channel=()=>{n^=n<<13;n^=n>>>17;n^=n<<5;return n&255};
  const msg=(text:string)=>({type:"message",role:"user",content:[{type:"input_text",text}]});
  let input:any[]=[msg('boat')];
- for(let i=0;i<10;i++){
+ const side=wrapped ? 945 : 464;
+ for(let i=0;i<(wrapped ? 7 : 10);i++){
    const [call,out]=structuredClone(src);
+   if (wrapped && i) call.input = i%2 ? "await eval(load('draw'))("+i+")" : "await renderVariant("+i+")";
    call.call_id=out.call_id='boat'+i;
-   out.output[1].image_url='data:image/png;base64,'+png(464,464,()=>[channel(),channel(),channel()]).toString('base64');
+   out.output[1].image_url='data:image/png;base64,'+png(side,side,()=>[channel(),channel(),channel()]).toString('base64');
    input.push(call,out);
  }
+ const pending=wrapped ? input.splice(9) : [];
  const refs=findImages(input),dir=join(root,'selection');
  const rec=(v:any)=>line("response_item",v), start=(id:string)=>turn(id)+line("turn_context",{turn_id:id,disabled_plugin_ids:[]});
- const file=startThread(sessions,THREAD,{},0,start("t1")+input.map(rec).join(""));
+ const file=startThread(sessions,THREAD,wrapped ? {source:"vscode",originator:"Codex Desktop",thread_source:"agent_created_thread"} : {},0,start("t1")+input.map(rec).join(""));
  const orig=readFileSync(file);
- writeSelection({threadId:THREAD,auto:true,autoSince:at,autoAt:at,unchecked:{},pinned:{[refs[0].key]:{id:"IMG-001",at}}},dir);
+ writeSelection({threadId:THREAD,auto:true,autoSince:at,autoAt:at,unchecked:{},pinned:wrapped ? {} : {[refs[0].key]:{id:"IMG-001",at}}},dir);
  async function send(turn_id:string){
    const body=JSON.stringify({input,tools:[{type:"function",name:"cam_view_image"}],tool_choice:"auto"});
    const response=await fetch("http://127.0.0.1:"+port+"/backend-api/codex/responses",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer eyJ.synthetic.token","chatgpt-account-id":"acct","x-codex-turn-metadata":JSON.stringify({thread_id:THREAD,turn_id})},body});
    await response.text();assert.equal(response.status,200);
    const kept=findImages(got.input).map(r=>r.contentId);
    console.log(turn_id,Buffer.byteLength(body),Buffer.byteLength(JSON.stringify(got)),kept.length);
-   assert(kept.includes(refs[0].contentId));
+   if(!wrapped) assert(kept.includes(refs[0].contentId));
    return kept;
  }
  const kept=await send("t1");
+ if(wrapped){
+   assert.deepEqual(kept,refs.slice(-2).map(r=>r.contentId));
+   assert.ok(Buffer.byteLength(JSON.stringify(got))<12000000);
+   assert.ok(readFileSync(file).equals(orig));
+   while(pending.length){
+     const pair=pending.splice(0,2);
+     appendFileSync(file,pair.map(rec).join(""));
+     input.push(...pair);
+     const current=await send("t1");
+     assert.deepEqual(current,findImages(input).slice(-2).map(r=>r.contentId));
+     assert.ok(Buffer.byteLength(JSON.stringify(got))<12000000);
+   }
+   const originals=lazyImageUrls(sessions,THREAD);
+   for(const r of findImages(input)) assert.ok(originals.get(r.contentId)?.()===input[r.item].output[1].image_url);
+   return;
+ }
  assert(kept.length<10 && kept.length>=3);
  assert(kept.includes(refs[8].contentId) && kept.includes(refs[9].contentId));
  assert.equal(readFileSync(file).equals(orig),true);
