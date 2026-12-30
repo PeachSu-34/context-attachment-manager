@@ -24,9 +24,18 @@ node plugin/src/cam.ts status
 
 **测试** Windows 本机回环测试自动生成十张不同的 PNG，固定第一张。请求体从 8,625,647 降到 3,455,005 字节，十张原图均逐字节取回。这是合成样本的请求大小，实际流量取决于压缩、重连和图片。完整回放之外的增量请求、无法核验的结果或很大的固定图可能超出预算。
 
-**可选工具** Python 3.11+。在 Codex 会话中运行 `python extras/imagebudget.py`，输出 TEXT_ONLY 表示估计达到 12 MB，建议暂缓添加图片。它不阻断请求。Windows 上使用 Clash Verge Rev 时可手动运行 `pythonw extras/upload_meter.pyw`。单连接首次超过 20 MB 或总上行超过 1 MB/s 持续约 6 秒会提示。只记录本地汇总数值和错误类型，不绑定具体会话，可能漏计短连接或计入其他 Node 程序。创建 extras/stop.flag 即可停止，重新运行前移除此文件。
+**可选工具** Python 3.11+。在 Codex 会话中运行 `python extras/imagebudget.py`，估算达到 12 MB 时输出 ADVISORY，可继续逐张处理。它不阻断请求。Windows 上使用 Clash Verge Rev 时可手动运行 `pythonw extras/upload_meter.pyw`。单连接首次超过 20 MB 或总上行超过 1 MB/s 持续约 6 秒会提示。只记录本地汇总数值和错误类型，不绑定具体会话，可能漏计短连接或计入其他 Node 程序。创建 extras/stop.flag 即可停止，重新运行前移除此文件。
+
+## 0.22.5-4 · 大图精修不中途等确认
+
+例如三张参考图合计 13 MB，预检会提示 ADVISORY。按本地路径逐张精修即可，无需为了清空计数回复“继续”。需要同时对比时保留必要视角。CAM 在完整重发时自动精简可核验、可取回的旧预览，混合多图输出仍保留。预检只读本地记录，估算值不代表实际上传量。
+
+**已有用户升级** 若复制过脚本，请用新版 `extras/imagebudget.py` 替换自己的副本。把自定义规则中“TEXT_ONLY 时停传”改为“ADVISORY 时复用路径，按需逐张继续”。保留真实流量异常时的停止规则。仅更新插件不会改写个人规则。此版本不自动发送消息，也无法解除服务端限制。
 
 ## English
+
+**0.22.5-4** At 12 MB the optional preflight now reports ADVISORY. Continue one image at a time using local paths. Keep all views needed for comparisons. CAM still trims eligible previews on full replay. Estimates do not measure uploads. Replace any copied script and remove only the old TEXT_ONLY pause from custom instructions. Keep real traffic safeguards. No automatic chat messages or server limit changes.
+
 
 Pin the original, compare recent variants and keep old drafts available without resending all of them. The proposed upstream patch is opt-in. Peach enables it by default, adds optional Windows traffic alerts and a Python preflight check, and turns off global handoff on each local install. This clears handoff indexes, not existing project grants. Original images and chat records stay intact.
 
@@ -42,7 +51,7 @@ Optional Python 3.11+ scripts are manual. Run `python extras/imagebudget.py` ins
 
 - 最近两张符合条件的结果与固定参考图保留，方便接着改图或对比。跳过多图混合输出、截图和异常结果。
 - 支持桌面端代建的独立会话，不扩大跨客户端交接权限。
-- 可选预检脚本在接近停机条件时最多等待一秒，读取本地代理刚写入的精简报告，不为检查而重发。没有可信证据仍保留 12 MB 保护。
+- 可选预检脚本在估算达到 12 MB时最多等待一秒，读取本地代理刚写入的精简报告，不为检查而重发。没有可信报告时采用本地记录估算，仍只提示。
 
 | 合成测试 / Synthetic replay | 第 4 张 / 4th | 第 5 张 / 5th | 第 6 张 / 6th | 第 7 张 / 7th |
 | --- | ---: | ---: | ---: | ---: |

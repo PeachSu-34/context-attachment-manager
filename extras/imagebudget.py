@@ -39,5 +39,6 @@ def main():
   out=estimate(size,tid,turn,entries,root,datetime.datetime.now(timezone.utc).timestamp())
   if out<12000000 or attempt==4 or not (root/'state/handoff/off').is_file():break
   time.sleep(.25)
- print('Local image records MB',round(size/1e6,2),'estimated replay MB',round(out/1e6,2),'TEXT_ONLY' if out>=12000000 else 'OK')
+ mode='ADVISORY: continue one image at a time; reuse local paths; check actual traffic' if out>=12000000 else 'OK'
+ print('Local image records MB',round(size/1e6,2),'estimated replay MB',round(out/1e6,2),mode)
 if __name__=='__main__':main()
