@@ -480,3 +480,97 @@ for (const wrapped of [false,true]) test(wrapped ? "wrapped generation continues
  const q=msg("text only");appendFileSync(file,line("event_msg",{type:"task_complete",turn_id:"t1"})+start("t2")+rec(q));input.push(q);
  const second=await send("t2");assert.equal(second.length,1)
 });
+
+for (const mode of ["sequential","compare","pinned","parallel","named"]) test("replay "+mode,async t=>{
+
+ let got:any;
+ const oldBudget = process.env.CAM_GENERATED_BUDGET_MB;
+ process.env.CAM_GENERATED_BUDGET_MB = "6";
+ t.after(()=>{if(oldBudget===undefined) delete process.env.CAM_GENERATED_BUDGET_MB; else process.env.CAM_GENERATED_BUDGET_MB=oldBudget});
+ const {port,root}=await fixture(t,async(req,res)=>{got=JSON.parse((await buffer(req)).toString());res.writeHead(200,{"content-type":"application/json"}).end("{}")});
+ setHandoff(root,false);
+ const sessions=join(root,'sessions'), at=new Date().toISOString();
+ const src = [{type:"custom_tool_call",name:"exec",input:"generatedImage(await tools.image_gen__imagegen({}))"},
+  {type:"custom_tool_call_output",output:[{type:"input_text",text:"ok"},{type:"input_image"},{type:"input_text",text:"Generated images are saved to /generated_images as /generated_images/example.png by default"}]}];
+ let n=83; const channel=()=>{n^=n<<13;n^=n>>>17;n^=n<<5;return n&255};
+ const msg=(text:string)=>({type:"message",role:"user",content:[{type:"input_text",text}]});
+ let input:any[]=[msg(mode==='compare'?'比较两张':mode==='named'?'看 IMG-001':'boat')];
+ const side=945;
+ for(let i=0;i<2;i++){
+   const [call,out]=structuredClone(src);
+   if (i) call.input = i%2 ? "await eval(load('draw'))("+i+")" : "await renderVariant("+i+")";
+   call.call_id=out.call_id='boat'+i;
+   out.output[1].image_url='data:image/png;base64,'+png(side,side,()=>[channel(),channel(),channel()]).toString('base64');
+   if(i && mode!=='parallel') input.push({type:'message',role:'assistant',content:[{type:'output_text',text:'Done.'}]});
+   input.push(call,out);
+ }
+
+ const refs=findImages(input),dir=join(root,'selection');
+ const rec=(v:any)=>line("response_item",v), start=(id:string)=>turn(id)+line("turn_context",{turn_id:id,disabled_plugin_ids:[]});
+ const file=startThread(sessions,THREAD,{source:"vscode",originator:"Codex Desktop",thread_source:"agent_created_thread"},0,start("t1")+input.map(rec).join(""));
+ const orig=readFileSync(file);
+ writeSelection({threadId:THREAD,auto:true,autoSince:at,autoAt:at,unchecked:{},pinned:mode!=="pinned" ? {} : {[refs[0].key]:{id:"IMG-001",at}}},dir);
+ async function send(turn_id:string){
+   const body=JSON.stringify({input,tools:[{type:"function",name:"cam_view_image"}],tool_choice:"auto"});
+   const response=await fetch("http://127.0.0.1:"+port+"/backend-api/codex/responses",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer eyJ.synthetic.token","chatgpt-account-id":"acct","x-codex-turn-metadata":JSON.stringify({thread_id:THREAD,turn_id})},body});
+   await response.text();assert.equal(response.status,200);
+   const kept=findImages(got.input).map(r=>r.contentId);
+   console.log(turn_id,Buffer.byteLength(body),Buffer.byteLength(JSON.stringify(got)),kept.length);
+
+   return kept;
+ }
+ const kept=await send("t1");
+
+ assert.deepEqual(kept,refs.slice(mode==="sequential"?-1:-2).map(r=>r.contentId));
+ assert.ok(readFileSync(file).equals(orig));
+ const urls=lazyImageUrls(sessions,THREAD);
+ for(const r of refs)assert.equal(urls.get(r.contentId)?.(),input[r.item].output[1].image_url);
+});
+
+for (const mode of ["style","keep-all","first-view","detail","pinned-style"]) test("style board "+mode,async t=>{
+
+ let got:any;
+ const oldBudget = process.env.CAM_GENERATED_BUDGET_MB;
+ process.env.CAM_GENERATED_BUDGET_MB = "6";
+ t.after(()=>{if(oldBudget===undefined) delete process.env.CAM_GENERATED_BUDGET_MB; else process.env.CAM_GENERATED_BUDGET_MB=oldBudget});
+ const {port,root}=await fixture(t,async(req,res)=>{got=JSON.parse((await buffer(req)).toString());res.writeHead(200,{"content-type":"application/json"}).end("{}")});
+ setHandoff(root,false);
+ const sessions=join(root,'sessions'), at=new Date().toISOString();
+ let n=83; const channel=()=>{n^=n<<13;n^=n>>>17;n^=n<<5;return n&255};
+
+ const question = mode==="keep-all" ? "CAM_KEEP_ALL style reference" : mode==="detail" ? "对比画风细节" : "模仿画风";
+ const input:any[]=[{type:"message",role:"user",content:[{type:"input_text",text:question}]}];
+ for(let i=0;i<3;i++){
+   const url="data:image/png;base64,"+png(1280,960,()=>[channel(),channel(),channel()]).toString("base64");
+   input[0].content.push({type:"input_image",image_url:url});
+ }
+ if(mode!=="first-view")input.push(
+   {type:"message",role:"assistant",content:[{type:"output_text",text:"Reviewed."}]},
+   {type:"custom_tool_call",name:"exec",call_id:"t",input:"1"},
+   {type:"custom_tool_call_output",call_id:"t",output:[{type:"input_text",text:"ok"}]});
+ const refs=findImages(input),dir=join(root,'selection');
+ const rec=(v:any)=>line("response_item",v), start=(id:string)=>turn(id)+line("turn_context",{turn_id:id,disabled_plugin_ids:[]});
+ const file=startThread(sessions,THREAD,{source:"vscode",originator:"Codex Desktop",thread_source:"agent_created_thread"},0,start("t1")+input.map(rec).join(""));
+ const orig=readFileSync(file);
+ writeSelection({threadId:THREAD,auto:true,autoSince:at,autoAt:at,unchecked:{},pinned:mode!=="pinned-style" ? {} : {[refs[0].key]:{id:"IMG-001",at}}},dir);
+ async function send(turn_id:string){
+   const body=JSON.stringify({input,tools:[{type:"function",name:"cam_view_image"}],tool_choice:"auto"});
+   const response=await fetch("http://127.0.0.1:"+port+"/backend-api/codex/responses",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer eyJ.synthetic.token","chatgpt-account-id":"acct","x-codex-turn-metadata":JSON.stringify({thread_id:THREAD,turn_id})},body});
+   await response.text();assert.equal(response.status,200);
+   const kept=findImages(got.input).map(r=>r.contentId);
+   console.log(turn_id,Buffer.byteLength(body),Buffer.byteLength(JSON.stringify(got)),kept.length);
+
+   return kept;
+ }
+ const kept=await send("t1");
+
+
+ assert.equal(kept.length,3);
+ const urls=lazyImageUrls(sessions,THREAD);
+ for (const [i,r] of refs.entries()) {
+   const reduced=mode==="style" || (mode==="pinned-style" && i>0);
+   assert.equal(kept[i]!==r.contentId,reduced);
+   assert.equal(urls.get(r.contentId)?.(),input[0].content[i+1].image_url);
+ }
+ assert.ok(readFileSync(file).equals(orig));
+});

@@ -91,7 +91,7 @@ def main():
    log.info('ALERT crossed_B=%d rate_Bps=%d fastest_Bps=%d',m.cross,rate,m.fast)
    if now-lastalert>=10 and (notice is None or not notice.is_alive()):
     detail=f'触发连接累计 {m.cross/1e6:.2f} MB。' if m.cross else ''
-    msg=f'{m.reason}。{detail}当前 Codex 总上行 {rate/1e6:.2f} MB/s，最快连接 {m.fast/1e6:.2f} MB/s。\n累计值不等于当前速度。检查重连或大量图片任务，先点停止。若仍持续高速上传，彻底退出 Codex 后用新纯文本聊天恢复。仅提醒，未断网。'
+    msg=f'{m.reason}。{detail}当前 Codex 总上行 {rate/1e6:.2f} MB/s，最快连接 {m.fast/1e6:.2f} MB/s。\n累计值不等于当前速度。仅提醒，不中断任务，无需退出或换聊天。'
     notice=threading.Thread(target=popup,args=(msg,),daemon=True);notice.start();lastalert=now
   if now-lastlog>=60 or alarm:
    log.info('connections=%d sampled_delta_B=%d peak_Bps=%d max_connection_B=%d',len(w),window,top,largest)

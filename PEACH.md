@@ -2,12 +2,21 @@
 
 [English](#english) · [上游项目 / Upstream](https://github.com/chipfighter/context-attachment-manager)
 
-连续做十版图标时，通常只需要原稿和最近几版。Peach 让你固定原稿，保留最近两张符合条件的结果，在完整请求重发时用编号替代更早的可恢复图片。聊天记录和原图仍在本机。
+连续做十版图标时，通常只需要原稿和最近几版。Peach 让你固定原稿，按需保留最近一至两张符合条件的结果，在完整请求重发时用编号替代更早的可恢复图片。聊天记录和原图仍在本机。
+
+### 重复上传与流量提醒
+
+流量提醒不要求暂停。单连接累计字节可以来自很多次正常请求。以本地代理日志中的 uploadWrittenBytes 核对 HTTP 实际写入量，结合 generatedPolicy、generatedGate、previewsSent、retiredRecalls 区分策略版本、生成图处理、缩略预览和已取回的副本。日志不代表模型理解质量。
+
+- 完整回放超过生成图预算时，连续生成且中间有助手回复可保留最近一张。并行或检测到对比需求时沿用最近两张的保护。固定图仍受保护。
+- HTTP 中，已取回的旧参考图超过预算，在两次分开生成后，或查看生成结果并完成文字工具调用后，可折叠为可取回的编号。保留新增结果。
+- 大图首次按原分辨率处理。后续 HTTP 回放中，助手已有回复和工具结果后，部分风格参考组（3–16 张，合计至少 12 MB Base64）可用最长边 896 像素预览，单张剪贴板截图（至少 3 MB Base64）可用 1440 像素预览。只处理可核验的 PNG。预览可能损失细节，需要原分辨率时在请求中写 CAM_KEEP_ALL 或固定所需附件。此标记不关闭更早的历史管理逻辑。
+- 原图保留在本地。仅换文件可能仍使用旧进程，请用正常安装升级流程，检查运行日志中是否出现 sequential-v4。服务器限制仍然适用。
 
 | 功能 | 上游 PR 提案 | Peach 增强版 |
 | --- | --- | --- |
 | 同轮精简 | 自愿开启 | 默认超过 6 MB 触发，目标约 4 MB |
-| 固定图、最近两张、历史取回 | 支持 | 支持 |
+| 固定图、近期结果、历史取回 | 支持 | 支持 |
 | 跨客户端交接 | 保持上游设置 | 本地安装命令执行时全局关闭，已有交接索引会被清空 |
 | 上传提醒和图片预检 | 不包含 | 两个独立可选脚本 |
 
@@ -30,18 +39,25 @@ node plugin/src/cam.ts status
 
 例如三张参考图合计 13 MB，预检会提示 ADVISORY。按本地路径逐张精修即可，无需为了清空计数回复“继续”。需要同时对比时保留必要视角。CAM 在完整重发时自动精简可核验、可取回的旧预览，混合多图输出仍保留。预检只读本地记录，估算值不代表实际上传量。
 
-**已有用户升级** 若复制过脚本，请用新版 `extras/imagebudget.py` 替换自己的副本。把自定义规则中“TEXT_ONLY 时停传”改为“ADVISORY 时复用路径，按需逐张继续”。保留真实流量异常时的停止规则。仅更新插件不会改写个人规则。此版本不自动发送消息，也无法解除服务端限制。
+**已有用户升级** 若复制过脚本，请用新版 `extras/imagebudget.py` 替换自己的副本。把自定义规则中“TEXT_ONLY 时停传”改为“ADVISORY 时复用路径，按需逐张继续”。将个人流量规则设为仅提醒并自动减量，继续工作。监测器也需单独更新。仅更新插件不会改写个人规则。此版本不自动发送消息，也无法解除服务端限制。
 
 ## English
 
-**0.22.5-4** At 12 MB the optional preflight now reports ADVISORY. Continue one image at a time using local paths. Keep all views needed for comparisons. CAM still trims eligible previews on full replay. Estimates do not measure uploads. Replace any copied script and remove only the old TEXT_ONLY pause from custom instructions. Keep real traffic safeguards. No automatic chat messages or server limit changes.
+### Replay and traffic alerts
+
+Traffic alerts are advisory. A connection can carry many requests. Check HTTP uploadWrittenBytes and the local generatedPolicy (sequential-v4), generatedGate, previewsSent and retiredRecalls fields after upgrading. Running processes can keep older code cached.
+
+Sequential generations separated by an assistant message can keep one recent result above budget. Comparison and grouped generations keep the previous two-result protection. Large recoverable recalls may fold after separate generations or a reviewed result followed by text-only tool work. First views keep full resolution. Later HTTP replays may use PNG previews for eligible style boards (3–16 images, 12 MB base64, 896 px) or a clipboard screenshot (3 MB base64, 1440 px). Previews may lose fine detail. Pin critical references or include CAM_KEEP_ALL to skip these preview reductions. Local originals remain intact.
+
+
+**0.22.5-4** At 12 MB the optional preflight now reports ADVISORY. Continue one image at a time using local paths. Keep all views needed for comparisons. CAM still trims eligible previews on full replay. Estimates do not measure uploads. Replace any copied script and replace old pause rules with advisory alerts. No automatic chat messages or server limit changes.
 
 
 Pin the original, compare recent variants and keep old drafts available without resending all of them. The proposed upstream patch is opt-in. Peach enables it by default, adds optional Windows traffic alerts and a Python preflight check, and turns off global handoff on each local install. This clears handoff indexes, not existing project grants. Original images and chat records stay intact.
 
 Use the commands above with Node 24+ and Codex CLI after closing clients. The local proxy sees request bodies and authorization headers. Installation changes Codex settings. Check handoffEnabled=false and sameAsInstalled=true, then restart Codex. Check Auto-select in older chats. Run `node plugin/src/cam.ts uninstall` to uninstall.
 
-Set CAM_GENERATED_BUDGET_MB in the engine environment (0 disables). Above 6 decimal MB of eligible base64, full replays aim for 4 MB while preserving pins and the latest two eligible results. This is a soft target. Ten synthetic images shrank from 8,625,647 to 3,455,005 request bytes on Windows loopback, with all originals recoverable. This is not a network savings guarantee.
+Set CAM_GENERATED_BUDGET_MB in the engine environment (0 disables). Above 6 decimal MB of eligible base64, full replays aim for 4 MB while preserving pins and one or two recent eligible results. This is a soft target. Ten synthetic images shrank from 8,625,647 to 3,455,005 request bytes on Windows loopback, with all originals recoverable. This is not a network savings guarantee.
 
 Optional Python 3.11+ scripts are manual. Run `python extras/imagebudget.py` inside a Codex session for a 12 MB advisory check. Windows users with Clash Verge Rev can run `pythonw extras/upload_meter.pyw` for Chinese alerts at 20 MB per connection or over 1 MB/s sustained for six seconds. Local aggregate logs cannot attribute traffic to chats. Create extras/stop.flag to stop and remove it before restarting. Neither script blocks traffic.
 
@@ -49,7 +65,7 @@ Optional Python 3.11+ scripts are manual. Run `python extras/imagebudget.py` ins
 
 画一组七张图时，常把提示词和生图操作封装成 draw()。旧版只检查每次调用的代码里是否直接写了生图函数，容易漏掉后续作品。Peach 现在核对保存提示、历史记录和图片内容，确认原图能取回后，才在完整重发时用编号替代较早的作品。无需改写已有的绘图函数。
 
-- 最近两张符合条件的结果与固定参考图保留，方便接着改图或对比。跳过多图混合输出、截图和异常结果。
+- 保留最近一至两张符合条件的结果与固定参考图，方便接着改图或对比。跳过多图混合输出、截图和异常结果。
 - 支持桌面端代建的独立会话，不扩大跨客户端交接权限。
 - 可选预检脚本在估算达到 12 MB时最多等待一秒，读取本地代理刚写入的精简报告，不为检查而重发。没有可信报告时采用本地记录估算，仍只提示。
 
@@ -58,7 +74,7 @@ Optional Python 3.11+ scripts are manual. Run `python extras/imagebudget.py` ins
 | 输入 / Input MB | 14.30 | 17.87 | 21.45 | 25.02 |
 | 处理后 / Output MB | 7.15 | 7.15 | 7.15 | 7.15 |
 
-With seven generated variants, you can keep using a helper such as draw() without spelling out the generator in every call. Peach checks saved output evidence and recoverability on full replays. It keeps pins and the two latest eligible results, including in standalone Desktop-created chats. The optional preflight waits up to one second for local rewrite evidence before enforcing its safety threshold.
+With seven generated variants, you can keep using a helper such as draw() without spelling out the generator in every call. Peach checks saved output evidence and recoverability on full replays. It keeps pins and one or two recent eligible results, including in standalone Desktop-created chats. The optional preflight waits up to one second for local rewrite evidence before printing its advisory.
 
 Windows loopback, seven synthetic PNGs, all seven retrieved byte for byte. The seventh replay was about 71% smaller. These are serialized request sizes, not measured internet usage. Very large recent images, pins or unverified outputs can still exceed the soft budget. No guarantee of uninterrupted generation.
 
