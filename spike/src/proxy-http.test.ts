@@ -481,7 +481,7 @@ for (const wrapped of [false,true]) test(wrapped ? "wrapped generation continues
  const second=await send("t2");assert.equal(second.length,1)
 });
 
-for (const mode of ["sequential","compare","pinned","parallel","named"]) test("replay "+mode,async t=>{
+for (const mode of ["sequential","compare","pinned","parallel","named","wait","mixed","invalid","wait-compare"]) test("replay "+mode,async t=>{
 
  let got:any;
  const oldBudget = process.env.CAM_GENERATED_BUDGET_MB;
@@ -494,13 +494,18 @@ for (const mode of ["sequential","compare","pinned","parallel","named"]) test("r
   {type:"custom_tool_call_output",output:[{type:"input_text",text:"ok"},{type:"input_image"},{type:"input_text",text:"Generated images are saved to /generated_images as /generated_images/example.png by default"}]}];
  let n=83; const channel=()=>{n^=n<<13;n^=n>>>17;n^=n<<5;return n&255};
  const msg=(text:string)=>({type:"message",role:"user",content:[{type:"input_text",text}]});
- let input:any[]=[msg(mode==='compare'?'比较两张':mode==='named'?'看 IMG-001':'boat')];
+ let input:any[]=[msg(mode.includes('compare')?'比较两张':mode==='named'?'看 IMG-001':'boat')];
  const side=945;
  for(let i=0;i<2;i++){
    const [call,out]=structuredClone(src);
    if (i) call.input = i%2 ? "await eval(load('draw'))("+i+")" : "await renderVariant("+i+")";
    call.call_id=out.call_id='boat'+i;
    out.output[1].image_url='data:image/png;base64,'+png(side,side,()=>[channel(),channel(),channel()]).toString('base64');
+   if (mode.startsWith("wait") || mode==="invalid" || (mode==="mixed" && !i)) {
+     call.name="wait"; call.type="function_call"; delete call.input;
+     call.arguments=JSON.stringify(mode==="invalid"?{}:{cell_id:"c:"+i,yield_time_ms:120000});
+     out.type="function_call_output";
+   }
    if(i && mode!=='parallel') input.push({type:'message',role:'assistant',content:[{type:'output_text',text:'Done.'}]});
    input.push(call,out);
  }
@@ -521,7 +526,7 @@ for (const mode of ["sequential","compare","pinned","parallel","named"]) test("r
  }
  const kept=await send("t1");
 
- assert.deepEqual(kept,refs.slice(mode==="sequential"?-1:-2).map(r=>r.contentId));
+ assert.deepEqual(kept,refs.slice(["sequential","wait","mixed"].includes(mode)?-1:-2).map(r=>r.contentId));
  assert.ok(readFileSync(file).equals(orig));
  const urls=lazyImageUrls(sessions,THREAD);
  for(const r of refs)assert.equal(urls.get(r.contentId)?.(),input[r.item].output[1].image_url);

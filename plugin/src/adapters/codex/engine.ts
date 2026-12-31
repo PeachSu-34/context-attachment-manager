@@ -351,7 +351,7 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
   // image renderer when neither the wire nor the index has any media.
   if(selection.auto&&!origin&&!access&&!options.checkOmissions&&!index.compaction&&
       !index.images.length&&!index.copies.size&&!requestImages.length)
-    return {changed:false,report:{auto:true,images:0,replaced:[],locked:[],sentImageHashes:[],generatedPolicy:"sequential-v4"}};
+    return {changed:false,report:{auto:true,images:0,replaced:[],locked:[],sentImageHashes:[],generatedPolicy:"sequential-v5"}};
   // v0.8: feature lines in a task's own requests, not a side chat's or a subagent's.
   const features = !origin && writesNotes(sessionsDir, threadId);
   const current = origin ? index.turns + 1 : currentTurnOf(index, turnId);
@@ -503,16 +503,24 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
       if (!im || im.turn !== current || im.kind !== "generated" || ref.kind !== "generated" ||
           !im.replaceable || !ref.replaceable || !im.base64Chars || im.base64Chars !== ref.base64Chars || im.contentId !== ref.contentId ||
           im.mime !== ref.mime || im.compacted || im.item == null || !fitsImageLine(im) ||
-          item.type !== "custom_tool_call_output" || item.isError ||
+          !["custom_tool_call_output","function_call_output"].includes(item.type) || item.isError ||
           (item.status && item.status !== "completed") || !Array.isArray(item.output)) return false;
       const saved = index.items![im.item];
       const call = index.items![im.item-1];
       const wireCall = json.input[ref.item-1];
-      return saved?.call_id === item.call_id && call?.type === "custom_tool_call" &&
-        call.call_id === item.call_id && call.name === "exec" &&
-        wireCall?.call_id === call.call_id && wireCall.input === call.input &&
-        // A helper may hide the generator call. Check the indexed output instead.
-        typeof call.input === "string" && !/view_image|\.screenshot\s*\(/.test(call.input) &&
+      if (!saved || saved.type !== item.type || !item.call_id || saved.call_id !== item.call_id ||
+          call?.call_id !== item.call_id || wireCall?.call_id !== call.call_id ||
+          wireCall.type !== call.type || wireCall.name !== call.name) return false;
+      // Long generations finish through wait. Bind the result to the exact
+      // saved wait call and cell, and still require a recoverable PNG below.
+      const direct = item.type === "custom_tool_call_output" && call.type === "custom_tool_call" &&
+        call.name === "exec" && wireCall.input === call.input && typeof call.input === "string" &&
+        !/view_image|\.screenshot\s*\(/.test(call.input);
+      const waited = item.type === "function_call_output" && call.type === "function_call" &&
+        call.name === "wait" && typeof call.arguments === "string" && wireCall.arguments === call.arguments &&
+        /"cell_id"\s*:\s*"[^"]+"/.test(call.arguments) && !call.isError &&
+        (!call.status || call.status === "completed");
+      return (direct || waited) &&
         Array.isArray(saved.output) && !saved.isError && !wireCall.isError &&
         saved.output.filter((v: Json) => v.type === "input_image").length === 1 &&
         item.output.filter((v: Json) => v.type === "input_image").length === 1 &&
@@ -803,7 +811,7 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
   }
   const summary: Json = {
     images: report.images,
-    generatedPolicy: "sequential-v4",
+    generatedPolicy: "sequential-v5",
     previewsSent,
     generatedGate,
     retiredRecalls,

@@ -6,12 +6,14 @@
 
 ### 重复上传与流量提醒
 
+长时间生图经由 wait 返回时，核对保存的调用参数、生成提示和原图可恢复性后，按直接返回的生成图处理。后续请求仍可能携带最新结果，例如等待下一张或打包时。
+
 流量提醒不要求暂停。单连接累计字节可以来自很多次正常请求。以本地代理日志中的 uploadWrittenBytes 核对 HTTP 实际写入量，结合 generatedPolicy、generatedGate、previewsSent、retiredRecalls 区分策略版本、生成图处理、缩略预览和已取回的副本。日志不代表模型理解质量。
 
 - 完整回放超过生成图预算时，连续生成且中间有助手回复可保留最近一张。并行或检测到对比需求时沿用最近两张的保护。固定图仍受保护。
 - HTTP 中，已取回的旧参考图超过预算，在两次分开生成后，或查看生成结果并完成文字工具调用后，可折叠为可取回的编号。保留新增结果。
 - 大图首次按原分辨率处理。后续 HTTP 回放中，助手已有回复和工具结果后，部分风格参考组（3–16 张，合计至少 12 MB Base64）可用最长边 896 像素预览，单张剪贴板截图（至少 3 MB Base64）可用 1440 像素预览。只处理可核验的 PNG。预览可能损失细节，需要原分辨率时在请求中写 CAM_KEEP_ALL 或固定所需附件。此标记不关闭更早的历史管理逻辑。
-- 原图保留在本地。仅换文件可能仍使用旧进程，请用正常安装升级流程，检查运行日志中是否出现 sequential-v4。服务器限制仍然适用。
+- 原图保留在本地。仅换文件可能仍使用旧进程，请用正常安装升级流程，检查运行日志中是否出现 sequential-v5。服务器限制仍然适用。
 
 | 功能 | 上游 PR 提案 | Peach 增强版 |
 | --- | --- | --- |
@@ -45,7 +47,9 @@ node plugin/src/cam.ts status
 
 ### Replay and traffic alerts
 
-Traffic alerts are advisory. A connection can carry many requests. Check HTTP uploadWrittenBytes and the local generatedPolicy (sequential-v4), generatedGate, previewsSent and retiredRecalls fields after upgrading. Running processes can keep older code cached.
+Long-running generations returned through wait qualify for the same replay policy after matching the recorded call arguments, saved-image hint and recoverable original. Follow-up requests can still carry the latest image while waiting or packaging.
+
+Traffic alerts are advisory. A connection can carry many requests. Check HTTP uploadWrittenBytes and the local generatedPolicy (sequential-v5), generatedGate, previewsSent and retiredRecalls fields after upgrading. Running processes can keep older code cached.
 
 Sequential generations separated by an assistant message can keep one recent result above budget. Comparison and grouped generations keep the previous two-result protection. Large recoverable recalls may fold after separate generations or a reviewed result followed by text-only tool work. First views keep full resolution. Later HTTP replays may use PNG previews for eligible style boards (3–16 images, 12 MB base64, 896 px) or a clipboard screenshot (3 MB base64, 1440 px). Previews may lose fine detail. Pin critical references or include CAM_KEEP_ALL to skip these preview reductions. Local originals remain intact.
 
