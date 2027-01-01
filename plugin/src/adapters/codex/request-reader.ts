@@ -26,10 +26,11 @@ export function replayItemBytes(item: Json) {
   return extra + Buffer.byteLength(text);
 }
 
-// Only a default-sized, managed primary HTTP request can use this second
-// budget. Even an explicit 256 MiB setting remains an absolute limit.
+// Only default managed primary HTTP requests qualify. Bound each stream by
+// completed indexed occurrences, with a separate 8 GiB resource ceiling.
+// Explicit limits and the final outbound cap never receive this allowance.
 export function codexHistoryLimit(limit:number) {
-  return process.env.CAM_MAX_BODY_MIB?.trim() || limit!==256*1024**2 ? 0 : limit;
+  return process.env.CAM_MAX_BODY_MIB?.trim() || limit!==256*1024**2 ? 0 : 8 * 1024**3;
 }
 
 export type CheckOmissions=(index:ThreadIndex, refs:ImageRef[], replaced:Replacement[], resend:ImageRef[], mode?:"trial")=>void;
@@ -45,9 +46,9 @@ function keepUrl(url: string) {
 
 // For longer streams use only verified-on-read field accessors. A reader
 // waiting for the rest of its upload must not hold every message in the index.
-function storedUrls(sessionsDir: string, thread: string) {
+function storedUrls(sessionsDir: string, thread: string, counts?: Map<string,number>) {
   try {
-    return lazyImageUrls(sessionsDir, thread);
+    return lazyImageUrls(sessionsDir, thread, counts);
   } catch { /* Unavailable rollout: keep the input URL. */ }
   return new Map<string, () => string>();
 }
@@ -64,10 +65,11 @@ function fromRollout(get: () => string, mime: string) {
 export function codexRequestReader(sessionsDir: string, threadId: string, forkedFrom: string | null, trackHistory=false,
   knownLarge=false) {
   let stored: ReturnType<typeof storedUrls> | undefined;
+  const counts = trackHistory ? new Map<string,number>() : undefined;
   let urlChars = 0;
   const images = new Map<string, Deferred>();
   const backed = new WeakSet<object>();
-  let historyBytes=0, members=0, parsedMembers=0;
+  let historyBytes=0, indexedBytes=0, members=0, parsedMembers=0;
   const nonce = randomUUID();
   const decoder = new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
   let text = "";
@@ -86,11 +88,17 @@ export function codexRequestReader(sessionsDir: string, threadId: string, forked
     const digest = imageDigest({}, url.slice(match[0].length), mime);
     urlChars += url.length;
     if (!stored && (knownLarge || urlChars > 16 * 1024 ** 2)) {
-      stored = storedUrls(sessionsDir, sideChatOrigin(threadId, forkedFrom, sessionsDir) ?? threadId);
+      stored = storedUrls(sessionsDir, sideChatOrigin(threadId, forkedFrom, sessionsDir) ?? threadId, counts);
     }
     const found = stored?.get(digest.contentId);
     const key = nonce + images.size;
-    if (trackHistory && found) historyBytes+=digest.base64Chars;
+    if (trackHistory && found) indexedBytes += digest.base64Chars;
+    const remaining = counts?.get(digest.contentId) ?? 0;
+    const eligible = !!found && remaining > 0;
+    if (eligible) {
+      counts!.set(digest.contentId, remaining - 1);
+      historyBytes += digest.base64Chars;
+    }
     const urlBytes = raw.includes("\\") ? Buffer.byteLength(JSON.stringify(url)) - 2 : Buffer.byteLength(url);
     images.set(key, { digest, read: found ? fromRollout(found, mime) : keepUrl(url), stored:!!found, urlBytes });
     return JSON.stringify(key);
@@ -158,7 +166,7 @@ export function codexRequestReader(sessionsDir: string, threadId: string, forked
           }
         }
         // Metadata can also contain an image_url. It is never a slot.
-        if(matched!==historyBytes)throw new BodyTooLarge();
+        if(matched!==indexedBytes)throw new BodyTooLarge();
         // Trials without a resend only price credit. Avoid rereading the
         // entire archive for each candidate. Never approve a trial.
         const originals=trial && !resend.length ? undefined : verifiedImages(index);

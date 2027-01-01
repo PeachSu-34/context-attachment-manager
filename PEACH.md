@@ -2,22 +2,58 @@
 
 [English](#english) · [上游项目 / Upstream](https://github.com/chipfighter/context-attachment-manager)
 
-连续做十版图标时，通常只需要原稿和最近几版。Peach 让你固定原稿，按需保留最近一至两张符合条件的结果，在完整请求重发时用编号替代更早的可恢复图片。聊天记录和原图仍在本机。
+## V9 解决了什么问题？
+
+连续画七张不同主题的图时，画到第七张，客户端仍可能把前几张重新发一遍。即使没有再次选图，上传量也会越积越多。另一个常见情况是先重绘一张参考图，再画几张新图。重绘已经完成，那张参考图的预览却还跟着每次请求一起上传。
+
+V9 在本机检查这次请求还需要哪些图片。
+
+- **连续出图**　即使两次绘图之间没有文字回复，CAM 也会检查本地记录。对明确要求不同主题的任务，如果上一张已经返回，下一次绘图才开始，符合条件的旧图可以换成编号。并行生成的图片不会仅凭先后顺序被当成已看过。
+- **重绘后继续画新图**　首次看图保留原图。单张参考图的独立重绘完成后，如果助手已确认完成，且原图可以按编号取回，后续请求可以省去这张预览。需要保持画风、对照细节或固定参考图时，仍会保留必要图片。
+- **很长的图片会话**　过去可能还没开始精简就报 413（请求过大）。现在边读边核对本地历史，只有实际省去、能核验的旧图才能抵扣大小。默认主会话的 HTTP 请求最多可额外读取 8 GiB 这类历史，精简后的上限仍为 256 MiB。用户手动设置的上限继续生效，服务端仍有自己的限制。
+
+**怎样判断有无异常？** 如果你让助手重新看旧图、比较眼睛和嘴形，或者用原图做局部修改，同一张图可能需要再发。只有确认图片已不再需要，却仍随请求反复上传，才算多余。流量提醒不会暂停任务或断开连接。
+
+## 我们怎么验证
+
+我们先按任务核对了真实请求，逐次检查发送了哪些图。七张任务里有三次响应提前结束，但请求已经发完，所以这些字节也算在总量里。随后在本机按原顺序重建每次对话请求，用修改前后的代码分别处理并压缩，检查首次看图和最新成图的内容是否保持一致。回放没有把用户图片再次发往云端。
+
+| 任务 | 旧版实际整轮上行 | 本地回放的对话请求合计（改动前 → V9） | 回放减少 |
+| --- | ---: | ---: | ---: |
+| 八张，含独立重绘和两次局部修图 | 60.33 MB | 44.28 → 29.67 MB | 14.61 MB（33%） |
+| 七张不同主题，含一次局部修图 | 41.36 MB | 28.97 → 21.72 MB | 7.25 MB（25%） |
+
+**两组数字的范围不同。** 整轮上行包括绘图、修图和对话。回放只比较该轮对话请求，未带入全部跨轮历史。两组样本都参与了规则调整，不能据此承诺线上整轮也节省同样比例。V9 尚未完成连续三轮真实任务验收，画质还需结合实际交付确认。
+
+- **155 项自动测试通过。** 覆盖并行生成、明确要求对比、固定图片、追加新图、原图无法取回、请求过大和连接中断等情况。
+- **长会话压力测试。** 用 1,000 张合成 PNG 模拟长记录，解压后的请求约 1.48 GB，精简并重新压缩后约 11.12 MB。保留了最近 10 张，核对了最新图内容。这项测试只验证本地处理能力。
+- **已知限制。** 客户端提前关闭响应的原因仍未确定。桌面端能否稳定复用服务端已有上下文也有待验证。
+
+<details>
+<summary>在仓库根目录复跑这 155 项测试（Node.js 26）</summary>
+
+```sh
+node --test --test-concurrency=1 spike/src/codex-redraw.test.ts spike/src/codex-ingress.test.ts spike/src/codex-large-images.test.ts spike/src/codex-ws-input.test.ts spike/src/codex-ws.test.ts spike/src/codex-tight-ingress.test.ts spike/src/codex-generated.test.ts spike/src/proxy-http.test.ts
+```
+
+测试使用合成素材和本机回环地址。上表的私人任务回放及千图压力测试单独进行，不包含在这条命令中。
+
+</details>
 
 ### 重复上传与流量提醒
 
 长时间生图经由 wait 返回时，核对保存的调用参数、生成提示和原图可恢复性后，按直接返回的生成图处理。后续请求仍可能携带最新结果，例如等待下一张或打包时。
 
-流量提醒不要求暂停。单连接累计字节可以来自很多次正常请求。以本地代理日志中的 uploadWrittenBytes 核对 HTTP 实际写入量，结合 generatedPolicy、generatedGate、previewsSent、retiredRecalls 区分策略版本、生成图处理、缩略预览和已取回的副本。日志不代表模型理解质量。
+流量提醒不要求暂停。单连接累计字节可以来自很多次正常请求。以本地代理日志中的 uploadWrittenBytes 核对 HTTP 实际写入量，结合 generatedPolicy、generatedGate、previewsSent、retiredRecalls、retiredUploads 区分策略版本、生成图处理、缩略预览、已取回的副本和已省去的上传图。日志不代表模型理解质量。
 
 - 完整回放超过生成图预算时，连续生成且中间有助手回复可保留最近一张。并行或检测到对比需求时沿用最近两张的保护。固定图仍受保护。
 - HTTP 中，已取回的旧参考图超过预算，在两次分开生成后，或查看生成结果并完成文字工具调用后，可折叠为可取回的编号。保留新增结果。
-- 大图首次按原分辨率处理。后续 HTTP 回放中，助手已有回复和工具结果后，部分风格参考组（3–16 张，合计至少 12 MB Base64）可用最长边 896 像素预览，单张剪贴板截图（至少 3 MB Base64）可用 1440 像素预览。只处理可核验的 PNG。预览可能损失细节，需要原分辨率时在请求中写 CAM_KEEP_ALL 或固定所需附件。此标记不关闭更早的历史管理逻辑。
-- 原图保留在本地。仅换文件可能仍使用旧进程，请用正常安装升级流程，检查运行日志中是否出现 sequential-v5。服务器限制仍然适用。
+- 大图首次按原分辨率处理。后续 HTTP 回放中，助手已有回复和工具结果后，符合条件的附件合计达到 3 MB Base64 后可改用预览。最长边通常为 1152 像素，达到 12 MB 时为 896 像素，达到 32 MB 时为 768 像素，单张剪贴板截图为 1440 像素。只处理可核验的 PNG。预览可能损失细节，需要原分辨率时在请求中写 CAM_KEEP_ALL 或固定所需附件。此标记不关闭更早的历史管理逻辑。
+- 原图保留在本地。仅换文件可能仍使用旧进程，请用正常安装升级流程，检查运行日志中是否出现 sequential-v9。服务器限制仍然适用。
 
 | 功能 | 上游 PR 提案 | Peach 增强版 |
 | --- | --- | --- |
-| 同轮精简 | 自愿开启 | 默认超过 6 MB 触发，目标约 4 MB |
+| 同轮精简 | 自愿开启 | 默认预算 6 MB，部分已确认的旧图可提前省去 |
 | 固定图、近期结果、历史取回 | 支持 | 支持 |
 | 跨客户端交接 | 保持上游设置 | 本地安装命令执行时全局关闭，已有交接索引会被清空 |
 | 上传提醒和图片预检 | 不包含 | 两个独立可选脚本 |
@@ -45,13 +81,21 @@ node plugin/src/cam.ts status
 
 ## English
 
+### What changed in V9
+
+When you draw several unrelated scenes, older pictures can keep traveling with every new request. V9 checks local records to tell sequential work from parallel results, even without a message between calls. Once a separate redraw is confirmed complete, eligible requests can also drop its repeated preview if the original can be retrieved. Comparisons, pinned references and requests to revisit an image can still require repeat uploads.
+
+Long histories can now be trimmed before the local proxy rejects a large request. The default primary HTTP path allows up to 8 GiB of additional verified history, with a 256 MiB final limit. Explicit limits still apply.
+
+We traced two real tasks, then replayed their conversation requests locally. Compressed request totals fell from 44.28 to 29.67 MB for eight images and from 28.97 to 21.72 MB for seven. Both examples informed development. The comparison excludes image generation and editing calls and some older history. The percentages apply only to these replays. All 155 automated tests passed. Three consecutive live runs and reliable server-side context reuse remain unverified.
+
 ### Replay and traffic alerts
 
 Long-running generations returned through wait qualify for the same replay policy after matching the recorded call arguments, saved-image hint and recoverable original. Follow-up requests can still carry the latest image while waiting or packaging.
 
-Traffic alerts are advisory. A connection can carry many requests. Check HTTP uploadWrittenBytes and the local generatedPolicy (sequential-v5), generatedGate, previewsSent and retiredRecalls fields after upgrading. Running processes can keep older code cached.
+Traffic alerts are advisory. A connection can carry many requests. Check HTTP uploadWrittenBytes and the local generatedPolicy (sequential-v9), generatedGate, previewsSent and retiredRecalls fields after upgrading. Running processes can keep older code cached.
 
-Sequential generations separated by an assistant message can keep one recent result above budget. Comparison and grouped generations keep the previous two-result protection. Large recoverable recalls may fold after separate generations or a reviewed result followed by text-only tool work. First views keep full resolution. Later HTTP replays may use PNG previews for eligible style boards (3–16 images, 12 MB base64, 896 px) or a clipboard screenshot (3 MB base64, 1440 px). Previews may lose fine detail. Pin critical references or include CAM_KEEP_ALL to skip these preview reductions. Local originals remain intact.
+Sequential generations separated by an assistant message can keep one recent result above budget. Comparison and grouped generations keep the previous two-result protection. Large recoverable recalls may fold after separate generations or a reviewed result followed by text-only tool work. First views keep full resolution. Later HTTP replays may use PNG previews for eligible uploads (3 MB base64, 1152 px, reduced to 896 px at 12 MB and 768 px at 32 MB) or a single clipboard screenshot (3 MB base64, 1440 px). Previews may lose fine detail. Pin critical references or include CAM_KEEP_ALL to skip these preview reductions. Local originals remain intact.
 
 
 **0.22.5-4** At 12 MB the optional preflight now reports ADVISORY. Continue one image at a time using local paths. Keep all views needed for comparisons. CAM still trims eligible previews on full replay. Estimates do not measure uploads. Replace any copied script and replace old pause rules with advisory alerts. No automatic chat messages or server limit changes.

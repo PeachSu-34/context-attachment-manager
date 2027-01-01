@@ -481,7 +481,7 @@ for (const wrapped of [false,true]) test(wrapped ? "wrapped generation continues
  const second=await send("t2");assert.equal(second.length,1)
 });
 
-for (const mode of ["sequential","compare","pinned","parallel","named","wait","mixed","invalid","wait-compare"]) test("replay "+mode,async t=>{
+for (const mode of ["ordered","ordered-same","ordered-compare","ordered-overlap","ordered-missing","ordered-followup","small-pair","small-parallel","small-compare","small-noreader","sequential","compare","pinned","parallel","named","wait","mixed","invalid","wait-compare","negative","negative-positive","busy","archive","archive-compare","archive-unseen","archive-verified"]) test("replay "+mode,async t=>{
 
  let got:any;
  const oldBudget = process.env.CAM_GENERATED_BUDGET_MB;
@@ -494,8 +494,10 @@ for (const mode of ["sequential","compare","pinned","parallel","named","wait","m
   {type:"custom_tool_call_output",output:[{type:"input_text",text:"ok"},{type:"input_image"},{type:"input_text",text:"Generated images are saved to /generated_images as /generated_images/example.png by default"}]}];
  let n=83; const channel=()=>{n^=n<<13;n^=n>>>17;n^=n<<5;return n&255};
  const msg=(text:string)=>({type:"message",role:"user",content:[{type:"input_text",text}]});
- let input:any[]=[msg(mode.includes('compare')?'比较两张':mode==='named'?'看 IMG-001':'boat')];
- const side=945;
+ let input:any[]=[msg(mode==='negative'?'忽略之前给的参考，再生成五张':mode==='negative-positive'?'忽略旧参考，对比新图':mode.includes('compare')?'比较两张':mode==='named'?'看 IMG-001':'boat')];
+ const ordered=mode.startsWith("ordered");
+ if(ordered) input=[msg("分别画五幅不同主题"+(mode==="ordered-compare"?"，对比两张":mode==="ordered-same"?"，同一人物":""))];
+ const side=ordered||mode.startsWith("small-")?512:945;
  for(let i=0;i<2;i++){
    const [call,out]=structuredClone(src);
    if (i) call.input = i%2 ? "await eval(load('draw'))("+i+")" : "await renderVariant("+i+")";
@@ -506,17 +508,30 @@ for (const mode of ["sequential","compare","pinned","parallel","named","wait","m
      call.arguments=JSON.stringify(mode==="invalid"?{}:{cell_id:"c:"+i,yield_time_ms:120000});
      out.type="function_call_output";
    }
-   if(i && mode!=='parallel') input.push({type:'message',role:'assistant',content:[{type:'output_text',text:'Done.'}]});
+   if(ordered){
+     call.status="completed";
+     if(mode!=="ordered-missing"){
+       call.internal_chat_message_metadata_passthrough={turn_id:"t1",create_time:i?(mode==="ordered-overlap"?101:105):100};
+       out.internal_chat_message_metadata_passthrough={turn_id:"t1",create_time:i?110:103};
+     }
+     if(i && mode==="ordered-followup")input.push(msg("看上一张"));
+   }
+   if(i && !ordered && !mode.endsWith('parallel')) input.push({type:'message',role:'assistant',content:[{type:'output_text',text:'Done.'}]});
    input.push(call,out);
  }
 
+ if(mode==="busy" || mode.startsWith("archive")){
+   if(mode!=="archive-unseen" && mode!=="archive-verified")input.push({type:"message",role:"assistant",content:[{type:"output_text",text:"Reviewed."}]});
+   input.push({type:"custom_tool_call",name:"exec",input:mode==="archive-verified"?"bundle.pack(5)":mode==="busy"?"draw()":"pack('out.zip')",call_id:"follow"},
+      {type:"custom_tool_call_output",call_id:"follow",output:[{type:"input_text",text:mode==="archive-verified"?"verified 5":mode==="busy"?"Script running with cell ID c:7":"ok"}]});
+ }
  const refs=findImages(input),dir=join(root,'selection');
  const rec=(v:any)=>line("response_item",v), start=(id:string)=>turn(id)+line("turn_context",{turn_id:id,disabled_plugin_ids:[]});
  const file=startThread(sessions,THREAD,{source:"vscode",originator:"Codex Desktop",thread_source:"agent_created_thread"},0,start("t1")+input.map(rec).join(""));
  const orig=readFileSync(file);
  writeSelection({threadId:THREAD,auto:true,autoSince:at,autoAt:at,unchecked:{},pinned:mode!=="pinned" ? {} : {[refs[0].key]:{id:"IMG-001",at}}},dir);
  async function send(turn_id:string){
-   const body=JSON.stringify({input,tools:[{type:"function",name:"cam_view_image"}],tool_choice:"auto"});
+   const body=JSON.stringify({input,tools:[{type:"function",name:"cam_view_image",parameters:mode==="small-noreader"?{}:{type:"object",required:["ids"],properties:{ids:{type:"array",items:{type:"string"}}}}}],tool_choice:"auto"});
    const response=await fetch("http://127.0.0.1:"+port+"/backend-api/codex/responses",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer eyJ.synthetic.token","chatgpt-account-id":"acct","x-codex-turn-metadata":JSON.stringify({thread_id:THREAD,turn_id})},body});
    await response.text();assert.equal(response.status,200);
    const kept=findImages(got.input).map(r=>r.contentId);
@@ -526,13 +541,13 @@ for (const mode of ["sequential","compare","pinned","parallel","named","wait","m
  }
  const kept=await send("t1");
 
- assert.deepEqual(kept,refs.slice(["sequential","wait","mixed"].includes(mode)?-1:-2).map(r=>r.contentId));
+ assert.deepEqual(kept,["archive","busy","archive-verified"].includes(mode)?[]:refs.slice(["ordered","small-pair","sequential","wait","mixed","negative","archive-unseen"].includes(mode)?-1:-2).map(r=>r.contentId));
  assert.ok(readFileSync(file).equals(orig));
  const urls=lazyImageUrls(sessions,THREAD);
  for(const r of refs)assert.equal(urls.get(r.contentId)?.(),input[r.item].output[1].image_url);
 });
 
-for (const mode of ["style","keep-all","first-view","detail","pinned-style"]) test("style board "+mode,async t=>{
+for (const mode of ["style","keep-all","first-view","detail","pinned-style","neutral","follow-up","new-upload","follow-up-full","interrupted","interrupted-pin","single-upload","double-upload"]) test("style board "+mode,async t=>{
 
  let got:any;
  const oldBudget = process.env.CAM_GENERATED_BUDGET_MB;
@@ -543,21 +558,34 @@ for (const mode of ["style","keep-all","first-view","detail","pinned-style"]) te
  const sessions=join(root,'sessions'), at=new Date().toISOString();
  let n=83; const channel=()=>{n^=n<<13;n^=n>>>17;n^=n<<5;return n&255};
 
- const question = mode==="keep-all" ? "CAM_KEEP_ALL style reference" : mode==="detail" ? "对比画风细节" : "模仿画风";
+ const question = ["neutral","follow-up","new-upload","follow-up-full","interrupted","interrupted-pin","single-upload","double-upload"].includes(mode) ? "请继续" : mode==="keep-all" ? "CAM_KEEP_ALL style reference" : mode==="detail" ? "对比画风细节" : "模仿画风";
  const input:any[]=[{type:"message",role:"user",content:[{type:"input_text",text:question}]}];
- for(let i=0;i<3;i++){
-   const url="data:image/png;base64,"+png(1280,960,()=>[channel(),channel(),channel()]).toString("base64");
+ const boardCount=mode==="single-upload"?1:mode==="double-upload"?2:3;
+ for(let i=0;i<boardCount;i++){
+   const url="data:image/png;base64,"+png(boardCount<3?1600:1280,960,()=>[channel(),channel(),channel()]).toString("base64");
    input[0].content.push({type:"input_image",image_url:url});
  }
  if(mode!=="first-view")input.push(
    {type:"message",role:"assistant",content:[{type:"output_text",text:"Reviewed."}]},
    {type:"custom_tool_call",name:"exec",call_id:"t",input:"1"},
    {type:"custom_tool_call_output",call_id:"t",output:[{type:"input_text",text:"ok"}]});
+ if (mode.startsWith("follow-up") || mode==="new-upload") {
+   const next:any[]=[{type:"input_text",text:mode==="follow-up-full"?"请对比原图":"继续"}];
+   if(mode==="new-upload")next.push({type:"input_image",image_url:"data:image/png;base64,"+png(1280,960,()=>[channel(),channel(),channel()]).toString("base64")});
+   input.push({type:"message",role:"user",content:next});
+ }
+ const prior=mode.startsWith("interrupted");
+ if(prior)input.unshift(
+   {type:"message",role:"user",content:[{type:"input_text",text:"draw"}]},
+   {type:"custom_tool_call",name:"exec",call_id:"gen",input:"generatedImage(await tools.image_gen__imagegen({}))"},
+   {type:"custom_tool_call_output",call_id:"gen",output:[
+     {type:"input_image",image_url:"data:image/png;base64,"+png(1280,960,()=>[channel(),channel(),channel()]).toString("base64")},
+     {type:"input_text",text:"Generated images are saved to /generated_images as /generated_images/example.png by default"}]});
  const refs=findImages(input),dir=join(root,'selection');
  const rec=(v:any)=>line("response_item",v), start=(id:string)=>turn(id)+line("turn_context",{turn_id:id,disabled_plugin_ids:[]});
- const file=startThread(sessions,THREAD,{source:"vscode",originator:"Codex Desktop",thread_source:"agent_created_thread"},0,start("t1")+input.map(rec).join(""));
+ const file=startThread(sessions,THREAD,{source:"vscode",originator:"Codex Desktop",thread_source:"agent_created_thread"},0,(prior?start("prev")+input.slice(0,3).map(rec).join("")+line("event_msg",{type:"turn_aborted",turn_id:"prev"}):"")+start("t1")+input.slice(prior?3:0).map(rec).join(""));
  const orig=readFileSync(file);
- writeSelection({threadId:THREAD,auto:true,autoSince:at,autoAt:at,unchecked:{},pinned:mode!=="pinned-style" ? {} : {[refs[0].key]:{id:"IMG-001",at}}},dir);
+ writeSelection({threadId:THREAD,auto:true,autoSince:at,autoAt:at,unchecked:{},pinned:mode!=="pinned-style" && mode!=="interrupted-pin" ? {} : {[refs[0].key]:{id:"IMG-001",at}}},dir);
  async function send(turn_id:string){
    const body=JSON.stringify({input,tools:[{type:"function",name:"cam_view_image"}],tool_choice:"auto"});
    const response=await fetch("http://127.0.0.1:"+port+"/backend-api/codex/responses",{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer eyJ.synthetic.token","chatgpt-account-id":"acct","x-codex-turn-metadata":JSON.stringify({thread_id:THREAD,turn_id})},body});
@@ -570,12 +598,12 @@ for (const mode of ["style","keep-all","first-view","detail","pinned-style"]) te
  const kept=await send("t1");
 
 
- assert.equal(kept.length,3);
+ assert.equal(kept.length,refs.length);
  const urls=lazyImageUrls(sessions,THREAD);
  for (const [i,r] of refs.entries()) {
-   const reduced=mode==="style" || (mode==="pinned-style" && i>0);
+   const reduced=mode==="single-upload" || mode==="double-upload" || mode==="interrupted" || (mode==="interrupted-pin" && i>0) || (["style","neutral","follow-up","new-upload"].includes(mode) && i<3) || (mode==="pinned-style" && i>0);
    assert.equal(kept[i]!==r.contentId,reduced);
-   assert.equal(urls.get(r.contentId)?.(),input[0].content[i+1].image_url);
+   assert.equal(urls.get(r.contentId)?.(),(input[r.item].content ?? input[r.item].output)[r.part!].image_url);
  }
  assert.ok(readFileSync(file).equals(orig));
 });

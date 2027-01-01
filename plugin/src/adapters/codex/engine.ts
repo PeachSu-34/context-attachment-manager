@@ -14,6 +14,7 @@ import { BodyTooLarge } from "../../core/engine/request-body.ts";
 import { revisionQuestion, type Described } from "../../core/words.ts";
 import { ambiguousRevisions } from "../../core/revision-match.ts";
 import { groupOriginals } from "./ws-images.ts";
+import { hasCopyReader } from "./history-readers.ts";
 import { pngThumbnail } from "../../core/thumbnail.ts";
 import { nativeVideoImageKeys } from "./video-native.ts";
 import { hasNativeAudio, nativeOwner, nativeReplay } from "./native-audio.ts";
@@ -351,7 +352,7 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
   // image renderer when neither the wire nor the index has any media.
   if(selection.auto&&!origin&&!access&&!options.checkOmissions&&!index.compaction&&
       !index.images.length&&!index.copies.size&&!requestImages.length)
-    return {changed:false,report:{auto:true,images:0,replaced:[],locked:[],sentImageHashes:[],generatedPolicy:"sequential-v5"}};
+    return {changed:false,report:{auto:true,images:0,replaced:[],locked:[],sentImageHashes:[],generatedPolicy:"sequential-v9"}};
   // v0.8: feature lines in a task's own requests, not a side chat's or a subagent's.
   const features = !origin && writesNotes(sessionsDir, threadId);
   const current = origin ? index.turns + 1 : currentTurnOf(index, turnId);
@@ -494,6 +495,7 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
   // assistant message separates it from a new generation on a full replay.
   const ceiling = Number(process.env.CAM_GENERATED_BUDGET_MB ?? "6");
   let generatedGate = "ineligible";
+  let retiredUploads = 0;
   let retiredRecalls = 0;
   if (Number.isFinite(ceiling) && ceiling > 0 && primary && !origin && !access && !json.previous_response_id && !index.compaction &&
       index.items && index.requestTurn?.disabled && replayOwner()) {
@@ -531,14 +533,78 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
     let total = candidates.reduce((sum,r) => sum + r.base64Chars,0);
     const prompt = json.input.filter((v: Json) => v.role === "user").at(-1)?.content;
     const question = Array.isArray(prompt) ? prompt.map(v => v.text ?? "").join(" ") : prompt;
-    const compare = typeof question !== "string" || !question.trim() ||
-      /CAM_KEEP_ALL|对比|比较|比对|全部|逐张|参考|一致|两张|多张|前一|上一|第.{1,4}张|compare|side.by.side|both|all images|previous|reference|consistent/i.test(question);
+    // Remove only a negated reference clause. Preserve positive comparison
+    // instructions in other clauses and explicit keep-all overrides.
+    const intent = typeof question === "string" ? question.replace(
+      /(?:忽略|不用|别用|不再用|不需要|无需|不要)(?:掉)?[^，。！？；,;!?\n]{0,24}?(?:参考|对比|比较|比对)/g,
+      match => /CAM_KEEP_ALL/i.test(match) ? match : "") : "";
+    const compare = !intent.trim() ||
+      /CAM_KEEP_ALL|对比|比较|比对|全部|逐张|参考|一致|两张|多张|前一|上一|第.{1,4}张|compare|side.by.side|both|all images|previous|reference|consistent|原图|细节|高清/i.test(intent);
     const last = candidates.at(-1), prior = candidates.at(-2);
-    const sequential = last && prior && !compare &&
-      json.input.slice(prior.item+1,last.item-1).some((v: Json) => v.role === "assistant");
+    const canRecall = !!last && !!turnId && options.budget && options.budget.group !== "ws" &&
+      hasCopyReader(json,index,turnId,options.budget.dir);
+    // Consecutive desktop exec calls may have no intervening assistant text.
+    // Only recognize independent themes with strictly ordered LOCAL creation
+    // times and adjacent, completed call/output pairs, never a parallel group.
+    const continuity = /同款|同一|照着|模仿|延续|沿用|参照|风格|画风|保持|还原|相似|style|same|similar/i.test(intent);
+    const independent = !continuity && /不同主题|不同题材|各自独立|不同场景|different themes|independent scenes/i.test(intent);
+    const ordered = (() => {
+      if (!last || !prior || !canRecall || !independent || compare || last.item !== prior.item+2 ||
+          json.input.slice(prior.item+1).some((v: Json) => v.role === "user" || v.role === "developer")) return false;
+      const a = index.byKey.get(prior.key)!, b = index.byKey.get(last.key)!;
+      if (b.item !== a.item+2) return false;
+      const items = index.items!;
+      const before = items[a.item], next = items[b.item-1];
+      const from = before?.internal_chat_message_metadata_passthrough;
+      const to = next?.internal_chat_message_metadata_passthrough;
+      return before?.type === "custom_tool_call_output" && next?.type === "custom_tool_call" &&
+        next.name === "exec" && next.status === "completed" && next.call_id !== before.call_id &&
+        from?.turn_id === turnId && to?.turn_id === turnId &&
+        Number.isFinite(from?.create_time) && Number.isFinite(to?.create_time) && from.create_time < to.create_time;
+    })();
+    const sequential = last && prior && !compare && (ordered ||
+      json.input.slice(prior.item+1,last.item-1).some((v: Json) => v.role === "assistant"));
     const retain = sequential ? 1 : 2;
-    generatedGate = !last ? "none" : !prior ? "single" : compare ? "comparison" :
-      !sequential ? "group" : total <= ceiling * 1_000_000 ? "below-budget" : "sequential";
+    const uploads = requestImages.filter(r => r.source === "upload" && index.byKey.get(r.key)?.turn === current);
+    if (last && canRecall && !compare && uploads.length === 1 && !index.copies.has(uploads[0].key)) {
+      const ref = uploads[0], im = index.byKey.get(ref.key)!;
+      const user = json.input[ref.item], original = index.items[im.item];
+      const after = json.input.slice(ref.item+1);
+      // A tool call or an announcement of future work is not evidence that
+      // the redraw has been seen. Require a later completion message.
+      const first = candidates[0];
+      const reviewed = first.item > ref.item && json.input.slice(first.item+1).some((v: Json) =>
+        v.role === "assistant" && Array.isArray(v.content) && v.content.some((p: Json) =>
+          typeof p?.text === "string" && /(?:重绘|重画|重新生成|重做|重制|redraw|regenerat)[^。！？.!?\n]{0,28}(?:已保存|已完成|已做好|完成了|saved|complete|done)/i.test(p.text)));
+      // Only a standalone redraw alongside independent new work. Preserve
+      // references for style continuity, inspection and further instructions.
+      const request = Array.isArray(user?.content) ? user.content
+        .filter((p: Json) => p.type === "input_text" && typeof p.text === "string" &&
+          !/^<image name=.+ path="[^"]+">$/.test(p.text))
+        .map((p: Json) => p.text.split("## My request:").at(-1)).join(" ") : "";
+      const standalone = /(?:另|顺便|额外|单独|另外|再把|also|separately)/i.test(request) &&
+        /重绘|重画|重新生成|重做|重制|redraw|regenerate/i.test(request) &&
+        /(?:[2-9]|\d{2,}|[两二三四五六七八九十])\s*(?:张|幅|images?|pictures?)/i.test(request);
+      const preserve = /同款|同一|照着|按照|模仿|仿照|延续|沿用|参照|风格|画风|保持|还原|类似|相似|人物不变|截图|文字|像素|识别|精读|放大|细看|style|same|match|like this|similar|zoom|pixel|OCR|transcrib/i;
+      if (standalone && reviewed && !preserve.test(request) && ref.item < last.item &&
+          user?.role === "user" && original?.role === "user" && Array.isArray(user.content) &&
+          !after.some((v: Json) => v.role === "user" || v.role === "developer") &&
+          ref.part !== null && ref.replaceable && ref.base64Chars >= 3e6 && ref.mime === "image/png" &&
+          im.replaceable && !im.compacted && im.part === ref.part && im.contentId === ref.contentId &&
+          im.mime === ref.mime && im.base64Chars === ref.base64Chars && fitsImageLine(im) &&
+          !index.nativeVideoKeys?.has(ref.key) && !Object.hasOwn(selection.pinned ?? {},ref.key) &&
+          !request.includes(im.id) && !(im.name && request.includes(im.name)) && verifiedImages(index).available(im)) {
+        leaveOut.add(ref.key);
+        retiredUploads++;
+      }
+    }
+    // Do not wait for a size threshold when two independent results have
+    // already been separated by an assistant review. Preserve parallel groups.
+    const reviewedPair = prior && canRecall && sequential && candidates.length === 2 &&
+      !continuity &&
+      !json.input.slice(prior.item+1).some((v: Json) => v.role === "user" || v.role === "developer");
+    generatedGate = ordered ? "ordered-exec" : !last ? "none" : !prior ? "single" : compare ? "comparison" :
+      !sequential ? "group" : !reviewedPair && total <= ceiling * 1_000_000 ? "below-budget" : "sequential";
     // On full HTTP replays only, fold previously reviewed CAM recalls after
     // two separate outputs, or after reviewing a single result and doing
     // text-only follow-up work. Never fold the latest result or fresh recalls.
@@ -567,10 +633,40 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
         }
       }
     }
-    if (total > ceiling * 1_000_000 && candidates.length > retain) {
+    // Never suppress the first view of a result. A later assistant message
+    // followed by a verified wait or archive receipt proves the view is past.
+    const final = followup.at(-1), tool = followup.at(-2);
+    const archive = typeof tool?.input === "string" && /\.zip\b|Compress-Archive|ZipFile\s*\(/i.test(tool.input);
+    const textOnly = Array.isArray(final?.output) && final.output.length > 0 &&
+      final.output.every((v: Json) => v.type === "input_text" && typeof v.text === "string");
+    const verifiedPack = textOnly && typeof tool?.input === "string" &&
+      /\b(?:pack|make_archive|Compress-Archive|ZipFile)\b/i.test(tool.input) &&
+      final.output.some((part: Json) => /^verified\s+\d+\s*$/im.test(part.text));
+    const waiting = textOnly && /^Script running with cell ID [^\s]+/m.test(final.output[0].text);
+    const old = index.items.at(-1), recorded = index.items.at(-2);
+    if (last && !compare && options.budget && options.budget.group !== "ws" && !index.readerDisabled &&
+        textOnly && (waiting || archive || verifiedPack) && final.type === "custom_tool_call_output" &&
+        !final.isError && (!final.status || final.status === "completed") &&
+        tool?.type === "custom_tool_call" && tool.name === "exec" && tool.call_id &&
+        tool.call_id === final.call_id && recorded?.call_id === tool.call_id && recorded.input === tool.input &&
+        old?.call_id === tool.call_id && !old.isError && JSON.stringify(old.output) === JSON.stringify(final.output) &&
+        (verifiedPack || followup.slice(0,-2).some((v: Json) => v.role === "assistant")) &&
+        !followup.some((v: Json) => v.role === "user" || v.role === "developer") &&
+        !requestImages.some(r => r.item > last.item)) {
+      const originals = verifiedImages(index);
+      for (const r of candidates) {
+        const im = index.byKey.get(r.key)!;
+        if (!Object.hasOwn(selection.pinned ?? {},r.key) && !index.copies.has(r.key) &&
+            !question.includes(im.id) && !(im.name && question.includes(im.name)) && originals.available(im)) {
+          leaveOut.add(r.key);
+          generatedGate = waiting ? "reviewed-wait" : "reviewed-archive";
+        }
+      }
+    }
+    if ((reviewedPair || total > ceiling * 1_000_000) && candidates.length > retain) {
       const originals = verifiedImages(index);
       for (const r of candidates.slice(0,-retain)) {
-        if (total <= ceiling * 1_000_000 * 2 / 3) break;
+        if (!reviewedPair && total <= ceiling * 1_000_000 * 2 / 3) break;
         if (typeof question === "string" && question.includes(index.byKey.get(r.key)!.id)) continue;
         if (Object.hasOwn(selection.pinned ?? {},r.key) || index.copies.has(r.key) ||
             !originals.available(index.byKey.get(r.key)!)) continue;
@@ -764,46 +860,66 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
     for (const id of history.ids)
       if (manifest?.has(id) || (replaced.has(id) && !restored.has(id))) archivedImages++;
   }
-  // For large style boards, keep the first view full resolution. Only the
+  // For large attachments, keep the first view full resolution. Only the
   // outbound replay can use smaller previews after a recorded assistant step.
   let previewsSent = 0;
   if (primary && options.budget && options.budget.group !== "ws" && !origin && !access &&
       !json.previous_response_id && !index.compaction && !index.readerDisabled && index.items &&
       !report.unknown && replayOwner()) {
     const refs = requestImages.filter(r => r.source === "upload" && index.byKey.get(r.key)?.turn === current);
-    const at = refs.at(-1)?.item;
+    const total = refs.reduce((n,r) => n+r.base64Chars,0);
     const clipboard = refs.length === 1 && /^codex-clipboard-.*\.png$/i.test(index.byKey.get(refs[0].key)?.name ?? "");
-    if (at !== undefined && (clipboard || refs.length >= 3) && refs.length <= 16 &&
-        refs.reduce((n,r) => n+r.base64Chars,0) >= (clipboard ? 3e6 : 12e6) && refs.every(r => r.item === at) &&
-        json.input[at].role === "user" && Array.isArray(json.input[at].content)) {
-      const prompt = json.input[at].content.map((v: Json) => v.text ?? "").join(" ").replace(/<image [^>]*>/gi,"").split("## My request:").at(-1);
-      const tail = json.input.slice(at+1);
-      const reviewed = tail.some((v: Json) => v.role === "assistant") &&
-        tail.some((v: Json) => v.type === "custom_tool_call_output" || v.type === "function_call_output");
-      if (reviewed && !tail.some((v: Json) => v.role === "user" && !v.content?.[0]?.text?.startsWith?.("# AGENTS.md instructions")) &&
-          (clipboard || /风格|模仿|画风|壁纸|style reference|moodboard/i.test(prompt)) &&
-          !/CAM_KEEP_ALL|原图|对比|比较|逐张|细节|像素|截图|文字|精读|高清|compare|pixel|detail|full.resolution|OCR/i.test(prompt)) {
+    if (total >= 3e6) {
+      const asText = (v: Json) => Array.isArray(v.content)
+        ? v.content.map((part: Json) => part.text ?? "").join(" ").replace(/<image [^>]*>/gi,"").split("## My request:").at(-1) ?? ""
+        : typeof v.content === "string" ? v.content : "";
+      const prompt = json.input.slice(refs[0].item).filter((v: Json) => v.role === "user")
+        .map(asText).filter((text: string) => !text.startsWith("# AGENTS.md instructions")).join(" ");
+      const requireFull = /CAM_KEEP_ALL|原图|对比|比较|逐张|细节|像素|截图|文字|精读|高清|识别字|读图|放大|compare|pixel|detail|full.resolution|OCR|transcrib|zoom/i.test(prompt);
+      if (!requireFull) {
         const originals = verifiedImages(index);
-        const eligible = new Map(refs.map(r => [r.contentId,r]));
+        const eligible = new Map(refs.filter(ref => {
+          const at = ref.item;
+          if (json.input[at]?.role !== "user" || !Array.isArray(json.input[at].content)) return false;
+          const tail = json.input.slice(at+1);
+          // A new attachment must receive its own first view. A text follow-up
+          // must not reset previously reviewed attachments in the same turn.
+          const response = tail.findIndex((v: Json) => v.role === "assistant" ||
+            v.type === "custom_tool_call" || v.type === "function_call");
+          return response >= 0 && tail.slice(response+1).some((v: Json) =>
+            v.type === "custom_tool_call_output" || v.type === "function_call_output" || v.role === "user");
+        }).map(r => [r.key,r]));
+        // Interrupted turns can keep generated results inline until a feature
+        // note is written. Preserve their first view, then preview only verified
+        // earlier results when a large upload group has already been reviewed.
+        if (eligible.size && total >= 12e6) {
+          for (const ref of requestImages) {
+            if (awaiting.has(ref.key) && ref.kind === "generated" && ref.item < refs[0].item &&
+                !index.copies.has(ref.key)) eligible.set(ref.key,ref);
+          }
+        }
+        const side = clipboard ? 1440 : total >= 32e6 ? 768 : total >= 12e6 ? 896 : 1152;
         const replacedItems = new Set<number>();
         for (const r of findImages(items)) {
-          const ref = eligible.get(r.contentId);
-          if (!ref || r.source !== "upload" || r.part === null || r.mime !== "image/png" ||
-              items[r.item].role !== "user" || r.key !== ref.key || !r.base64Chars) continue;
+          const ref = eligible.get(r.key);
+          if (!ref || ref.contentId !== r.contentId || r.part === null || r.mime !== "image/png" || !r.base64Chars) continue;
+          const field = r.source === "upload" && items[r.item].role === "user" ? "content" :
+            awaiting.has(ref.key) && ref.kind === "generated" ? "output" : null;
+          if (!field || !Array.isArray(items[r.item][field])) continue;
           const im = index.byKey.get(ref.key);
           if (!im || im.contentId !== r.contentId || im.mime !== r.mime || im.compacted ||
               !im.replaceable || Object.hasOwn(selection.pinned ?? {},im.key) ||
               prompt.includes(im.id) || (im.name && prompt.includes(im.name)) || !originals.available(im)) continue;
-          const part = items[r.item].content[r.part];
+          const part = items[r.item][field][r.part];
           if (typeof part.image_url !== "string" || !part.image_url.startsWith("data:image/png;base64,")) continue;
-          const small = pngThumbnail(part.image_url.slice(22),clipboard ? 1440 : 896);
+          const small = pngThumbnail(part.image_url.slice(22),side);
           if (!small || small.length >= part.image_url.length * 0.8) continue;
           if (!previewsSent) items = items.slice();
           if (!replacedItems.has(r.item)) {
-            items[r.item] = {...items[r.item],content:items[r.item].content.slice()};
+            items[r.item] = {...items[r.item],[field]:items[r.item][field].slice()};
             replacedItems.add(r.item);
           }
-          items[r.item].content[r.part] = {...part,image_url:small};
+          items[r.item][field][r.part] = {...part,image_url:small};
           previewsSent++;
         }
       }
@@ -811,10 +927,11 @@ function renderIndexed(json: Json, context:RenderContext, options: RewriteOption
   }
   const summary: Json = {
     images: report.images,
-    generatedPolicy: "sequential-v5",
+    generatedPolicy: "sequential-v9",
     previewsSent,
     generatedGate,
     retiredRecalls,
+    retiredUploads,
     replaced: report.replaced.map(({ key: _key, ...rest }) => rest),
     locked: report.locked,
     sentImageHashes: previewsSent ? findImages(items).map(r => r.contentId.slice(0,16)) : report.sentContentIds.map((id) => id.slice(0, 16)),

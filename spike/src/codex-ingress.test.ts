@@ -20,7 +20,7 @@ test("explicit limits including the default value never create extra history spa
   const prev=process.env.CAM_MAX_BODY_MIB;
   try{
     delete process.env.CAM_MAX_BODY_MIB;
-    assert.equal(codexHistoryLimit(requestLimit(true)),256*MiB);
+    assert.equal(codexHistoryLimit(requestLimit(true)),8192*MiB);
     assert.equal(codexHistoryLimit(requestLimit(false)),0);
     for(const n of ["1","256"," 0256 ","512","invalid"]){
       process.env.CAM_MAX_BODY_MIB=n;
@@ -121,4 +121,15 @@ test("only verified, actually omitted occurrences qualify for a larger streamed 
   try{writeSync(fd,Buffer.from(field[99]==="A"?"B":"A"),0,1,offset+99);}
   finally{closeSync(fd);}
   assert.throws(()=>check().verify(...replay),BodyTooLarge);
+});
+
+test("one archived occurrence cannot finance repeated copies in the stream",()=>{
+  using root=mkdtempDisposableSync(join(tmpdir(),"cam-occurrence-"));
+  const {ctx,append,input}=capacityFixture(root.path,128);
+  append();
+  const reader=codexRequestReader(ctx.sessionsDir,THREAD,null,true,true);
+  const part=input.at(-1)!.output[0];
+  reader.write(Buffer.from(JSON.stringify({input:[{type:"message",role:"user",content:[part,part,part]}]})));
+  assert.equal(reader.historyBytes,part.image_url.split(",")[1].length);
+  assert.equal(reader.finish().json.input[0].content[2].image_url,part.image_url);
 });

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { rewriteCodexInput } from "../../plugin/src/adapters/codex/engine.ts";
-import { rewriteWsInput, type WsContext, type WsPrefix } from "../../plugin/src/adapters/codex/ws-input.ts";
+import { managedThread, rewriteWsInput, type WsContext, type WsPrefix } from "../../plugin/src/adapters/codex/ws-input.ts";
 import { writeSelection } from "../../plugin/src/core/selection.ts";
 import { requestUsage } from "../../plugin/src/core/engine/request-usage.ts";
 import { autoFeatureNote } from "../../plugin/src/core/words.ts";
@@ -505,3 +505,24 @@ test("manual tasks, background work and missing threads cannot receive rewritten
     assert.equal(rewriteWsInput(frame([first]), { ...ctx, sessionsDir: join(tmp.path, "missing") }).ok, false);
   }
 });
+
+test("standalone desktop socket can send only the next tool image", () => {
+  using tmp = mkdtempDisposableSync(join(tmpdir(), "cam-desktop-"));
+  const {ctx,send,append}=fixture(tmp.path,"",{source:"vscode",originator:"Codex Desktop",thread_source:"agent_created_thread"});
+  assert.equal(managedThread(ctx.sessionsDir,THREAD),false);
+  const base=send([first]);
+  append(call("a"),output("a"));
+  const one=send([output("a")],base.prefix);
+  append(call("b"),output("b",[image(blue)]));
+  const two=send([output("b",[image(blue)])],one.prefix);
+  assert(!two.text.includes(image(red).image_url));
+  assert(two.text.includes(image(blue).image_url));
+  assert.equal(JSON.parse(two.text).previous_response_id,"resp-test");
+});
+for (const bad of [{parent_thread_id:"parent"},{forked_from_id:"fork"},{originator:"other"},{source:"exec"},{subagent_kind:"worker"}]) {
+  test("exclude unsupported desktop socket "+Object.keys(bad)[0],()=>{
+    using tmp=mkdtempDisposableSync(join(tmpdir(),"cam-desktop-"));
+    const {ctx}=fixture(tmp.path,"",{source:"vscode",originator:"Codex Desktop",thread_source:"agent_created_thread",...bad});
+    assert.equal(managedThread(ctx.sessionsDir,THREAD,true),false);
+  });
+}

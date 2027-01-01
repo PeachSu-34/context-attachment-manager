@@ -1,4 +1,6 @@
-**[CAM Peach · 连续生图增强版 / Image replay budget, privacy and installation](PEACH.md)**
+**[CAM Peach V9 · 连续生图时，少传已经用完的旧图](PEACH.md)**
+
+七张和八张任务的本地回放中，对话请求分别少传了 7.25 MB 和 14.61 MB。155 项自动测试通过。实际整轮上行仍需验证。[查看测试方法、适用范围和安装说明](PEACH.md)
 
 <h1 align="center"><img src="plugin/assets/logo.png" width="34" height="34" align="absmiddle" alt=""> Context Attachment Manager (CAM)</h1>
 

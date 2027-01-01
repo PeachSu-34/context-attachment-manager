@@ -1151,7 +1151,7 @@ export function loadThreadIndex(sessionsDir: string, threadId: string): ThreadIn
 }
 
 // Verified-on-read lazy readers for already-indexed inline images, without retaining the index itself.
-export function lazyImageUrls(sessionsDir: string, threadId: string): Map<string, () => string> {
+export function lazyImageUrls(sessionsDir: string, threadId: string, counts?: Map<string, number>): Map<string, () => string> {
   const fields = new Map<string, () => string>();
   const index = loadThreadIndex(sessionsDir, threadId);
   for (const image of index.images) {
@@ -1159,7 +1159,10 @@ export function lazyImageUrls(sessionsDir: string, threadId: string): Map<string
     const item = index.items?.[image.item];
     const part = (item?.content ?? item?.output)?.[image.part];
     const reader = part ? deferredImageUrls.get(part) : undefined;
-    if (reader) fields.set(image.contentId, reader);
+    if (reader) {
+      fields.set(image.contentId, reader);
+      counts?.set(image.contentId, (counts.get(image.contentId) ?? 0) + 1);
+    }
   }
   return fields;
 }

@@ -250,9 +250,14 @@ function deltaEnd(history: Parsed[], offset: number, input: Json[], calls?: read
   return 0;
 }
 
-export function managedThread(sessionsDir: string, threadId: string): boolean | undefined {
+export function managedThread(sessionsDir: string, threadId: string, desktopSocket = false): boolean | undefined {
   const meta = sessionMetaOf(sessionsDir, threadId);
   if (!meta) return undefined;
+  // Limit the extra eligibility to socket negotiation. Panel binding and
+  // recovery permissions remain unchanged for desktop-created chats.
+  if (desktopSocket && meta.id === threadId && meta.originator === "Codex Desktop" &&
+      meta.source === "vscode" && meta.thread_source === "agent_created_thread" &&
+      !meta.forked_from_id && !meta.parent_thread_id && !meta.subagent_kind) return true;
   return meta.id === threadId && isUserThread(meta) &&
     (meta.thread_source === "user" || ["cli", "vscode"].includes(meta.source));
 }
@@ -401,7 +406,7 @@ export function rewriteWsPayload(json: Json, ctx: WsContext, previous?: WsPrefix
     (previous.turnId !== turnId && (!previous.text?.answer || ctx.calls?.length !== 0)) ||
     typeof json.previous_response_id !== "string" || !json.previous_response_id))) return reject("unverified prefix");
   try {
-    const main = managedThread(sessionsDir, threadId);
+    const main = managedThread(sessionsDir, threadId, true);
     if (main === undefined) return pending();
     if (!main) return reject("unsupported thread");
     const saved = effectiveSelection(threadId, sessionsDir, dir);

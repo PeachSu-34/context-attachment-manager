@@ -1,4 +1,6 @@
-**[CAM Peach · 连续生图增强版 / Image replay budget, privacy and installation](PEACH.md)**
+**[CAM Peach V9 · Reduce repeat uploads during image generation](PEACH.md#english)** · [中文验证记录](PEACH.md)
+
+Local replays of seven- and eight-image tasks saved 7.25 MB and 14.61 MB in conversation requests. All 155 automated tests passed. Live end-to-end savings still need verification.
 
 <h1 align="center"><img src="plugin/assets/logo.png" width="34" height="34" align="absmiddle" alt=""> Context Attachment Manager (CAM)</h1>
 

@@ -1207,7 +1207,7 @@ export async function runProxy(trial?: TransportTrial, observeInput?: (json: str
         // the first non-empty request, before sending any conversation data.
         const meta = JSON.parse(String(req.headers["x-codex-turn-metadata"]));
         const consistent = [meta.session_id, req.headers["thread-id"]].every(v => v == null || v === thread);
-        if (consistent && managedThread(sessionsDir, thread) !== false &&
+        if (consistent && managedThread(sessionsDir, thread, true) !== false &&
             effectiveSelection(thread, sessionsDir, selectionDir).auto === true) attempt = wsRecovery.open(thread, started);
       } catch { /* no proof */ }
     }
